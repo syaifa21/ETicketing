@@ -562,4 +562,25 @@ if (!empty($_SESSION['open_wa_confirm'])) {
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
- 
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            // Generate QR Code Lokal
+            <?php if ($booking): ?>
+                var qrCodeData = "<?= htmlspecialchars($booking['kode_booking']) ?>";
+                new QRCode(document.getElementById("qrcode"), {
+                    text: qrCodeData,
+                    width: 150,
+                    height: 150,
+                    colorDark: "#000000",
+                    colorLight: "#ffffff",
+                    correctLevel: QRCode.CorrectLevel.H
+                });
+            <?php endif; ?>
+        });
+
+    </script>
+</body>
+
+</html>
