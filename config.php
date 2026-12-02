@@ -157,6 +157,11 @@ try {
     try {
         $conn->exec("ALTER TABLE bookings ADD COLUMN tanggal_setor DATETIME DEFAULT NULL AFTER sudah_setor");
     } catch(PDOException $e) {}
+
+    // Auto-migration: Tambah kolom expired_at untuk fitur perpanjang batas waktu pembayaran
+    try {
+        $conn->exec("ALTER TABLE bookings ADD COLUMN expired_at DATETIME DEFAULT NULL AFTER tanggal_setor");
+    } catch(PDOException $e) {}
     
     // Auto-migration: Tambah kolom wa_token
     try {
@@ -192,9 +197,8 @@ try {
         }
     }
     
-    // LAZY EVALUATION: Auto-Expired Pembayaran (1 Jam)
-    // Jika ada booking berstatus Pending dan usianya sudah lebih dari 1 jam (terhitung dari created_at atau updated_at terakhir), otomatis ubah jadi Expired
-    $conn->exec("UPDATE bookings SET status_pembayaran = 'Expired' WHERE status_pembayaran = 'Pending' AND (bukti_bayar IS NULL OR bukti_bayar = '') AND GREATEST(created_at, updated_at) <= NOW() - INTERVAL 1 HOUR");
+    // LAZY EVALUATION: Auto-Expired Pembayaran (Default 1 Jam, atau mengikuti expired_at jika diperpanjang admin)
+    $conn->exec("UPDATE bookings SET status_pembayaran = 'Expired' WHERE status_pembayaran = 'Pending' AND (bukti_bayar IS NULL OR bukti_bayar = '') AND ((expired_at IS NOT NULL AND expired_at <= NOW()) OR (expired_at IS NULL AND GREATEST(created_at, updated_at) <= NOW() - INTERVAL 1 HOUR))");
 
     // Ambil logo dari Pengaturan Tiket untuk Favicon di seluruh halaman
     $default_favicon_svg = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><path fill='%2310b981' d='M272 96c-78.6 0-145.1 51.5-167.7 122.5c33.6-17 71.5-26.5 111.7-26.5h88c8.8 0 16 7.2 16 16s-7.2 16-16 16H216c-16.6 0-32.7 1.9-48.3 5.4c-25.9 5.9-49.9 16.4-71.4 30.7c0 0 0 0 0 0C38.3 298.8 0 364.9 0 440v16c0 13.3 10.7 24 24 24s24-10.7 24-24v-16c0-48.7 20.7-92.5 53.8-123.2C121.6 392.3 190.3 448 272 448l1 0c132.1-.7 239-130.9 239-291.4c0-42.6-7.5-83.1-21.1-119.6c-2.6-6.9-9.6-11.2-17-10.4C425.9 32 390.7 96 272 96z'/></svg>";

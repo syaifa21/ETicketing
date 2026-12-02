@@ -148,6 +148,11 @@ $canValidate = ($_SESSION['role'] === 'Super Admin' || $_SESSION['role'] === 'Be
                 <i class="fas fa-qrcode"></i> Scanner Tiket
             </a>
         </li>
+        <li class="nav-item">
+            <a class="nav-link <?= basename($_SERVER['PHP_SELF']) == 'kuota.php' ? 'active' : '' ?>" href="kuota.php">
+                <i class="fas fa-calendar-check"></i> Pantau Kuota
+            </a>
+        </li>
         
         <?php if($canValidate): ?>
         <li class="nav-item">

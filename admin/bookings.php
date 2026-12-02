@@ -133,6 +133,92 @@ if (isset($_POST['resend_notif']) && $canValidate) {
     exit;
 }
 
+// Helper untuk membuat isi pesan WA pengingat pembayaran (belum upload bukti bayar)
+function buildPesanTagihanBayar($namaKetua, $bk) {
+    $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https://' : 'http://';
+    $base_url = $protocol . $_SERVER['HTTP_HOST'] . str_replace("/admin/bookings.php", "", $_SERVER['PHP_SELF']);
+    $expTs = !empty($bk['expired_at'])
+        ? strtotime($bk['expired_at'])
+        : max(strtotime($bk['created_at']), strtotime($bk['updated_at'])) + 3600;
+    $batasWaktu = date('d/m/Y H:i', $expTs) . ' WIB';
+
+    $pesan = "Halo " . $namaKetua . ",\n\n";
+    $pesan .= "Pengingat pembayaran tiket pendakian Taman Nasional Gunung Ciremai (TNGC):\n\n";
+    $pesan .= "*Kode Booking:* " . $bk['kode_booking'] . "\n";
+    $pesan .= "*Jalur:* " . ($bk['nama_jalur'] ?? '-') . "\n";
+    $pesan .= "*Tanggal Naik:* " . date('d/m/Y', strtotime($bk['tanggal_masuk'])) . "\n";
+    $pesan .= "*Total Tagihan:* Rp " . number_format((float)$bk['total_pembayaran'], 0, ',', '.') . "\n";
+    $pesan .= "*Batas Waktu:* " . $batasWaktu . "\n\n";
+    $pesan .= "Silakan melakukan transfer ke:\n";
+    $pesan .= "*Bank BSI: 7771471239*\n";
+    $pesan .= "a.n. RPL147 PS UTK DFTR PENDAKIAN\n\n";
+    $pesan .= "Setelah transfer, segera unggah bukti pembayaran melalui tautan berikut agar kuota tidak hangus:\n";
+    $pesan .= $base_url . "/status.php?kode=" . $bk['kode_booking'] . "\n\n";
+    $pesan .= "Terima kasih!\n~ Admin TNGC";
+    return $pesan;
+}
+
+// Proses Kirim Notifikasi WA Pengingat Pembayaran (Belum Upload Bukti) - Khusus Super Admin / Bendahara
+if (isset($_POST['send_payment_reminder']) && $canValidate) {
+    $id = (int)($_POST['booking_id'] ?? 0);
+    $stmtBk = $conn->prepare("
+        SELECT b.id, b.kode_booking, b.status_pembayaran, b.bukti_bayar, b.tanggal_masuk, b.total_pembayaran, b.expired_at, b.created_at, b.updated_at, j.nama_jalur
+        FROM bookings b
+        LEFT JOIN jalur_wisata j ON b.jalur_id = j.id
+        WHERE b.id = ?
+    ");
+    $stmtBk->execute([$id]);
+    $bk = $stmtBk->fetch();
+
+    if (!$bk) {
+        $_SESSION['error'] = "Data booking tidak ditemukan.";
+    } elseif ($bk['status_pembayaran'] !== 'Pending' || !empty($bk['bukti_bayar'])) {
+        $_SESSION['error'] = "Notifikasi pengingat bayar hanya untuk booking berstatus Pending yang belum mengunggah bukti pembayaran.";
+    } else {
+        $stmtWa = $conn->prepare("SELECT nama_lengkap, no_whatsapp FROM peserta WHERE booking_id = ? ORDER BY is_ketua DESC, id ASC");
+        $stmtWa->execute([$id]);
+        $pesertaRows = $stmtWa->fetchAll();
+
+        $namaTarget = '-';
+        $noWaTarget = '';
+        foreach ($pesertaRows as $pr) {
+            if ($namaTarget === '-') $namaTarget = $pr['nama_lengkap'];
+            if (!empty($pr['no_whatsapp'])) {
+                $namaTarget = $pr['nama_lengkap'];
+                $noWaTarget = trim((string)$pr['no_whatsapp']);
+                break;
+            }
+        }
+
+        if ($noWaTarget === '') {
+            $_SESSION['error'] = "Nomor WhatsApp ketua/peserta untuk booking {$bk['kode_booking']} tidak tersedia.";
+        } else {
+            $pesan = buildPesanTagihanBayar($namaTarget, $bk);
+            $waDirectUrl = "https://wa.me/" . formatWaNumber($noWaTarget) . "?text=" . rawurlencode($pesan);
+
+            $stmtTok = $conn->query("SELECT wa_token FROM pengaturan_tiket LIMIT 1");
+            $waToken = $stmtTok ? trim((string)$stmtTok->fetchColumn()) : '';
+
+            if ($waToken !== '') {
+                $res = kirimWA($noWaTarget, $pesan);
+                $decoded = is_string($res) ? json_decode($res, true) : null;
+                if (is_array($decoded) && !empty($decoded['status'])) {
+                    $_SESSION['success'] = "Notifikasi pengingat pembayaran berhasil dikirim via WA ke {$namaTarget} ({$noWaTarget})!";
+                } else {
+                    $reason = (is_array($decoded) && !empty($decoded['reason'])) ? $decoded['reason'] : 'Gagal mengirim via API Fonnte.';
+                    $_SESSION['wa_fallback_url'] = $waDirectUrl;
+                    $_SESSION['wa_fallback_msg'] = "Pengiriman via API WA gagal ({$reason}). Klik tombol di bawah untuk mengirim pengingat bayar langsung via WhatsApp.";
+                }
+            } else {
+                $_SESSION['wa_fallback_url'] = $waDirectUrl;
+                $_SESSION['wa_fallback_msg'] = "Token API Fonnte belum diatur. Klik tombol di bawah untuk mengirim pengingat pembayaran langsung ke WhatsApp {$namaTarget} ({$noWaTarget}).";
+            }
+        }
+    }
+    header("Location: $redirectBack");
+    exit;
+}
+
 // Proses ACC Pembayaran (Update Status menjadi Paid) - Khusus Super Admin / Bendahara
 if (isset($_POST['acc_booking']) && $canValidate) {
     $id = $_POST['booking_id'];
@@ -170,12 +256,55 @@ if (isset($_POST['reject_booking']) && $canValidate) {
         unlink('../' . $oldBukti);
     }
 
-    $stmt = $conn->prepare("UPDATE bookings SET bukti_bayar = NULL, tanggal_bayar = NULL, alasan_penolakan = ?, updated_at = NOW() WHERE id = ?");
+    $stmt = $conn->prepare("UPDATE bookings SET bukti_bayar = NULL, tanggal_bayar = NULL, expired_at = NULL, alasan_penolakan = ?, updated_at = NOW() WHERE id = ?");
     
     if ($stmt->execute([$alasan, $id])) {
         $_SESSION['success'] = "Bukti pembayaran ditolak. Pendaki dapat mengupload ulang.";
     } else {
         $_SESSION['error'] = "Gagal menolak pembayaran.";
+    }
+    header("Location: $redirectBack");
+    exit;
+}
+
+// Proses Perpanjang Batas Waktu Expire (Re-aktivasi Expired / Tambah Waktu Pending) - Khusus Super Admin / Bendahara
+if (isset($_POST['extend_expire']) && $canValidate) {
+    $id = (int)($_POST['booking_id'] ?? 0);
+    $hours = (int)($_POST['extend_hours'] ?? 3);
+    $allowedHours = [1, 3, 6, 12, 24];
+    if (!in_array($hours, $allowedHours, true)) {
+        $hours = 3;
+    }
+
+    $stmtCek = $conn->prepare("SELECT id, kode_booking, status_pembayaran, bukti_bayar, expired_at, created_at, updated_at FROM bookings WHERE id = ?");
+    $stmtCek->execute([$id]);
+    $bkExp = $stmtCek->fetch();
+
+    if (!$bkExp) {
+        $_SESSION['error'] = "Data booking tidak ditemukan.";
+    } elseif ($bkExp['status_pembayaran'] === 'Paid') {
+        $_SESSION['error'] = "Booking {$bkExp['kode_booking']} sudah berstatus Paid (Lunas).";
+    } else {
+        // Hitung waktu expire baru (jika sudah lewat/Expired mulai dari sekarang, jika masih aktif ditambah dari sisa waktu)
+        $nowTs = time();
+        $baseTs = $nowTs;
+        if ($bkExp['status_pembayaran'] === 'Pending') {
+            $currentExpTs = !empty($bkExp['expired_at'])
+                ? strtotime($bkExp['expired_at'])
+                : max(strtotime($bkExp['created_at']), strtotime($bkExp['updated_at'])) + 3600;
+            if ($currentExpTs > $nowTs) {
+                $baseTs = $currentExpTs;
+            }
+        }
+        $newExpiredAt = date('Y-m-d H:i:s', $baseTs + ($hours * 3600));
+
+        $stmtExt = $conn->prepare("UPDATE bookings SET status_pembayaran = 'Pending', expired_at = ?, updated_at = NOW() WHERE id = ?");
+        if ($stmtExt->execute([$newExpiredAt, $id])) {
+            $formattedExp = date('d M Y H:i', strtotime($newExpiredAt));
+            $_SESSION['success'] = "Batas waktu pembayaran booking {$bkExp['kode_booking']} berhasil diperpanjang +{$hours} jam (aktif sampai {$formattedExp}). Pendaki kini dapat mengunggah bukti transfer.";
+        } else {
+            $_SESSION['error'] = "Gagal memperpanjang batas waktu pembayaran.";
+        }
     }
     header("Location: $redirectBack");
     exit;
@@ -233,6 +362,7 @@ $pay_end_date = ($canValidate && isset($_GET['pay_end_date']) && $isValidDate($_
 $filter_status = isset($_GET['status_kunjungan']) ? $_GET['status_kunjungan'] : '';
 $filter_bayar = isset($_GET['status_pembayaran']) ? $_GET['status_pembayaran'] : '';
 $filter_setor = ($canValidate && isset($_GET['status_setor']) && in_array($_GET['status_setor'], ['0', '1'], true)) ? $_GET['status_setor'] : '';
+$search_kode = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
 $currentQueryString = $_SERVER['QUERY_STRING'] ?? '';
 
 $whereClause = "WHERE 1=1";
@@ -277,6 +407,13 @@ if (!empty($filter_bayar)) {
 if ($filter_setor !== '') {
     $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor = ?";
     $params[] = (int)$filter_setor;
+}
+if ($search_kode !== '') {
+    $like = '%' . $search_kode . '%';
+    $whereClause .= " AND (b.kode_booking LIKE ? OR EXISTS (SELECT 1 FROM peserta p_cari WHERE p_cari.booking_id = b.id AND (p_cari.nama_lengkap LIKE ? OR p_cari.no_identitas LIKE ?)))";
+    $params[] = $like;
+    $params[] = $like;
+    $params[] = $like;
 }
 
 // Ambil semua data booking
@@ -472,6 +609,10 @@ if ($canValidate) {
         
         <!-- Filter Form -->
         <form method="GET" class="d-flex flex-wrap align-items-end bg-white border p-3 rounded shadow-sm gap-2 w-100">
+            <div>
+                <label class="small fw-bold text-primary mb-1"><i class="fas fa-search"></i> Cari Kode Booking:</label>
+                <input type="text" name="q" value="<?= htmlspecialchars($search_kode) ?>" class="form-control form-control-sm border-primary" placeholder="Kode TNGC-... / Nama / NIK" style="min-width: 200px;">
+            </div>
             <?php if(!$isAdminJalur || count($myJalurIds) > 1): ?>
             <div>
                 <label class="small fw-bold text-secondary mb-1">Filter Jalur:</label>
@@ -534,7 +675,7 @@ if ($canValidate) {
                 <?php if(!empty($currentQueryString)): ?>
                 <a href="bookings.php" class="btn btn-sm btn-outline-secondary px-3"><i class="fas fa-undo"></i> Reset</a>
                 <?php endif; ?>
-                <a href="export.php?jalur_id=<?= urlencode($filter_jalur) ?>&start_date=<?= urlencode($start_date) ?>&end_date=<?= urlencode($end_date) ?>&pay_start_date=<?= urlencode($pay_start_date) ?>&pay_end_date=<?= urlencode($pay_end_date) ?>&status_kunjungan=<?= urlencode($filter_status) ?>&status_pembayaran=<?= urlencode($filter_bayar) ?>&status_setor=<?= urlencode($filter_setor) ?>" class="btn btn-sm btn-success px-3" target="_blank">
+                <a href="export.php?q=<?= urlencode($search_kode) ?>&jalur_id=<?= urlencode($filter_jalur) ?>&start_date=<?= urlencode($start_date) ?>&end_date=<?= urlencode($end_date) ?>&pay_start_date=<?= urlencode($pay_start_date) ?>&pay_end_date=<?= urlencode($pay_end_date) ?>&status_kunjungan=<?= urlencode($filter_status) ?>&status_pembayaran=<?= urlencode($filter_bayar) ?>&status_setor=<?= urlencode($filter_setor) ?>" class="btn btn-sm btn-success px-3" target="_blank">
                     <i class="fas fa-file-excel"></i> Export Excel
                 </a>
                 <a href="cetak_massal.php?jalur_id=<?= urlencode($filter_jalur) ?>&start_date=<?= urlencode($start_date) ?>&end_date=<?= urlencode($end_date) ?>&status_kunjungan=<?= urlencode($filter_status) ?>" class="btn btn-sm btn-dark px-3" target="_blank">
@@ -711,6 +852,8 @@ if ($canValidate) {
                                 <?php endif; ?>
                                 <?php if(!empty($b['tanggal_bayar'])): ?>
                                     <br><small class="text-muted"><i class="fas fa-money-bill-wave"></i> <?= date('d M Y H:i', strtotime($b['tanggal_bayar'])) ?></small>
+                                <?php elseif($b['status_pembayaran'] === 'Pending' && empty($b['bukti_bayar']) && !empty($b['expired_at'])): ?>
+                                    <br><small class="text-warning fw-bold"><i class="fas fa-hourglass-half"></i> s/d <?= date('d M H:i', strtotime($b['expired_at'])) ?></small>
                                 <?php endif; ?>
                             </td>
                             <?php if($canValidate): ?>
@@ -780,6 +923,26 @@ if ($canValidate) {
                                             <i class="fas fa-check"></i> ACC Bayar
                                         </button>
                                     </form>
+                                <?php endif; ?>
+
+                                <!-- Tombol Notif Pengingat Pembayaran untuk Pending yang belum upload bukti bayar (Super Admin & Bendahara) -->
+                                <?php if($canValidate && $b['status_pembayaran'] === 'Pending' && empty($b['bukti_bayar'])): ?>
+                                    <form method="POST" class="d-inline" onsubmit="return confirm('Kirim notifikasi WhatsApp pengingat pembayaran untuk booking <?= htmlspecialchars($b['kode_booking']) ?>?');">
+                                        <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
+                                        <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
+                                        <button type="submit" name="send_payment_reminder" class="btn btn-sm btn-outline-success rounded-pill px-3 mb-1" title="Kirim Notif WA Pengingat Pembayaran">
+                                            <i class="fab fa-whatsapp"></i> Notif Bayar
+                                        </button>
+                                    </form>
+                                <?php endif; ?>
+
+                                <!-- Tombol Perpanjang Expire untuk Expired / Pending tanpa bukti bayar (Super Admin & Bendahara) -->
+                                <?php if($canValidate && ($b['status_pembayaran'] === 'Expired' || ($b['status_pembayaran'] === 'Pending' && empty($b['bukti_bayar'])))): ?>
+                                    <button type="button" class="btn btn-sm btn-warning text-dark rounded-pill px-3 mb-1"
+                                        onclick="openExtendModal(<?= (int)$b['id'] ?>, '<?= htmlspecialchars($b['kode_booking'], ENT_QUOTES) ?>', '<?= htmlspecialchars($b['status_pembayaran'], ENT_QUOTES) ?>')"
+                                        title="Perpanjang batas waktu pembayaran / aktifkan kembali booking">
+                                        <i class="fas fa-history"></i> Perpanjang
+                                    </button>
                                 <?php endif; ?>
 
                                 <!-- Tombol Hapus untuk Expired -->
@@ -1133,6 +1296,21 @@ if ($canValidate) {
                                 <i class="fab fa-whatsapp me-1"></i> Kirim Ulang Notif Konfirmasi
                             </button>
                         </form>
+                    <?php elseif($canValidate && ($b['status_pembayaran'] === 'Expired' || ($b['status_pembayaran'] === 'Pending' && empty($b['bukti_bayar'])))): ?>
+                        <?php if($b['status_pembayaran'] === 'Pending' && empty($b['bukti_bayar'])): ?>
+                            <form method="POST" class="d-inline me-1" onsubmit="return confirm('Kirim notifikasi WhatsApp pengingat pembayaran untuk booking <?= htmlspecialchars($b['kode_booking']) ?>?');">
+                                <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
+                                <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
+                                <button type="submit" name="send_payment_reminder" class="btn btn-success rounded-pill px-4">
+                                    <i class="fab fa-whatsapp me-1"></i> Kirim Notif Bayar
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                        <button type="button" class="btn btn-warning text-dark fw-bold rounded-pill px-4"
+                            data-bs-dismiss="modal"
+                            onclick="openExtendModal(<?= (int)$b['id'] ?>, '<?= htmlspecialchars($b['kode_booking'], ENT_QUOTES) ?>', '<?= htmlspecialchars($b['status_pembayaran'], ENT_QUOTES) ?>')">
+                            <i class="fas fa-history me-1"></i> Perpanjang Batas Expire
+                        </button>
                     <?php endif; ?>
                 </div>
                 <button type="button" class="btn btn-secondary rounded-pill px-4" data-bs-dismiss="modal">Tutup</button>
@@ -1147,6 +1325,45 @@ if ($canValidate) {
 </form>
 
 <?php if($canValidate): ?>
+<!-- Modal Perpanjang Batas Waktu Expire -->
+<div class="modal fade" id="modalPerpanjangExpire" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="POST" action="bookings.php" class="modal-content border-0 shadow">
+            <div class="modal-header bg-warning text-dark">
+                <h5 class="modal-title fw-bold"><i class="fas fa-history me-1"></i> Perpanjang Batas Waktu Pembayaran</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" name="booking_id" id="extendBookingId" value="">
+                <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
+                <p class="mb-3 small text-muted">
+                    Kode Booking: <strong class="text-primary fs-6" id="extendKodeText">-</strong><br>
+                    Status Saat Ini: <span class="badge bg-secondary" id="extendStatusBadge">-</span>
+                </p>
+                <div class="mb-3">
+                    <label class="form-label fw-bold small">Tambahan Durasi Waktu Pembayaran:</label>
+                    <select name="extend_hours" class="form-select border-warning fw-bold" required>
+                        <option value="1">+ 1 Jam</option>
+                        <option value="3" selected>+ 3 Jam (Rekomendasi)</option>
+                        <option value="6">+ 6 Jam</option>
+                        <option value="12">+ 12 Jam</option>
+                        <option value="24">+ 24 Jam (1 Hari)</option>
+                    </select>
+                </div>
+                <div class="alert alert-info small mb-0">
+                    <i class="fas fa-info-circle me-1"></i> Jika booking berstatus <strong>Expired</strong>, status otomatis dikembalikan menjadi <strong>Pending</strong> sehingga pendaki bisa langsung mengunggah bukti transfer melalui halaman Cek Status.
+                </div>
+            </div>
+            <div class="modal-footer bg-light">
+                <button type="button" class="btn btn-secondary rounded-pill px-4" data-bs-dismiss="modal">Batal</button>
+                <button type="submit" name="extend_expire" class="btn btn-warning text-dark fw-bold rounded-pill px-4">
+                    <i class="fas fa-check me-1"></i> Perpanjang Sekarang
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <form id="formSetorTerpilih" method="POST" action="bookings.php" style="display:none;">
     <input type="hidden" name="bulk_setor" value="1">
     <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
@@ -1185,6 +1402,16 @@ if ($canValidate) {
     }
 
     <?php if($canValidate): ?>
+    function openExtendModal(id, kode, status) {
+        document.getElementById('extendBookingId').value = id;
+        document.getElementById('extendKodeText').textContent = kode;
+        var badge = document.getElementById('extendStatusBadge');
+        badge.textContent = status;
+        badge.className = 'badge ' + (status === 'Expired' ? 'bg-danger' : 'bg-warning text-dark');
+        var modal = new bootstrap.Modal(document.getElementById('modalPerpanjangExpire'));
+        modal.show();
+    }
+
     function formatRupiah(angka) {
         return 'Rp ' + Math.round(angka).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     }

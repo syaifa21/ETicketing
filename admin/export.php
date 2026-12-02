@@ -29,6 +29,7 @@ $pay_end_date = ($canValidate && isset($_GET['pay_end_date']) && $isValidDate($_
 $filter_status = isset($_GET['status_kunjungan']) ? $_GET['status_kunjungan'] : '';
 $filter_bayar = isset($_GET['status_pembayaran']) ? $_GET['status_pembayaran'] : '';
 $filter_setor = ($canValidate && isset($_GET['status_setor']) && in_array($_GET['status_setor'], ['0', '1'], true)) ? $_GET['status_setor'] : '';
+$search_kode = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
 
 $whereClause = "WHERE 1=1";
 $params = [];
@@ -72,6 +73,13 @@ if (!empty($filter_bayar)) {
 if ($filter_setor !== '') {
     $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor = ?";
     $params[] = (int)$filter_setor;
+}
+if ($search_kode !== '') {
+    $like = '%' . $search_kode . '%';
+    $whereClause .= " AND (b.kode_booking LIKE ? OR EXISTS (SELECT 1 FROM peserta p_cari WHERE p_cari.booking_id = b.id AND (p_cari.nama_lengkap LIKE ? OR p_cari.no_identitas LIKE ?)))";
+    $params[] = $like;
+    $params[] = $like;
+    $params[] = $like;
 }
 
 // Ambil data bookings beserta data ketua

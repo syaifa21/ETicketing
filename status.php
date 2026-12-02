@@ -355,7 +355,11 @@ if (!empty($_SESSION['open_wa_confirm'])) {
                                         <div class="text-center mb-4">
                                             <i class="fas fa-lock fa-3x mb-3 text-success"></i>
                                             <h4>Kuota Berhasil Diamankan!</h4>
-                                            <p>Selesaikan pembayaran dalam waktu maksimal 1 Jam agar kuota tidak hangus.</p>
+                                            <?php if (!empty($booking['expired_at'])): ?>
+                                                <p>Batas waktu unggah bukti pembayaran Anda telah diperpanjang hingga <strong class="text-danger"><?= date('d M Y H:i', strtotime($booking['expired_at'])) ?> WIB</strong>.</p>
+                                            <?php else: ?>
+                                                <p>Selesaikan pembayaran dalam waktu maksimal 1 Jam agar kuota tidak hangus.</p>
+                                            <?php endif; ?>
                                             <hr>
                                             <p class="mb-0">Total Tagihan Anda: <strong class="fs-4 text-success">Rp
                                                     <?= number_format($booking['total_pembayaran'], 0, ',', '.') ?></strong></p>
