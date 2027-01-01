@@ -7,11 +7,13 @@ if (!isset($_SESSION['role'])) {
 }
 
 $isAdminJalur = ($_SESSION['role'] === 'Admin Jalur');
+$isAdminMedis = ($_SESSION['role'] === 'Admin Medis');
 $canValidate = ($_SESSION['role'] === 'Super Admin' || $_SESSION['role'] === 'Bendahara');
-$myJalurIds = $isAdminJalur ? getAdminJalurIds() : [];
+$myJalurIds = ($isAdminJalur || $isAdminMedis) ? getAdminJalurIds() : [];
+$isScopedJalur = $isAdminJalur || ($isAdminMedis && !empty($myJalurIds));
 
 // Ambil filter
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     if (count($myJalurIds) === 1) {
         $filter_jalur = $myJalurIds[0];
     } else {
@@ -28,7 +30,7 @@ $pay_start_date = ($canValidate && isset($_GET['pay_start_date']) && $isValidDat
 $pay_end_date = ($canValidate && isset($_GET['pay_end_date']) && $isValidDate($_GET['pay_end_date'])) ? $_GET['pay_end_date'] : '';
 $filter_status = isset($_GET['status_kunjungan']) ? $_GET['status_kunjungan'] : '';
 $filter_bayar = isset($_GET['status_pembayaran']) ? $_GET['status_pembayaran'] : '';
-$allowedSetorFilters = $canValidate ? ['0', '1', 'pbpjwa_1', 'pbpjwa_0', 'dokter_1', 'dokter_0'] : ['pbpjwa_1', 'pbpjwa_0'];
+$allowedSetorFilters = $canValidate ? ['0', '1', 'pbpjwa_1', 'pbpjwa_0', 'dokter_1', 'dokter_0'] : ($isAdminMedis ? ['dokter_1', 'dokter_0'] : ['pbpjwa_1', 'pbpjwa_0']);
 $filter_setor = (isset($_GET['status_setor']) && in_array($_GET['status_setor'], $allowedSetorFilters, true)) ? $_GET['status_setor'] : '';
 $search_kode = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
 
@@ -38,7 +40,7 @@ $params = [];
 if (!empty($filter_jalur)) {
     $whereClause .= " AND b.jalur_id = ?";
     $params[] = $filter_jalur;
-} elseif ($isAdminJalur) {
+} elseif ($isScopedJalur) {
     if (!empty($myJalurIds)) {
         $inJalur = implode(',', array_fill(0, count($myJalurIds), '?'));
         $whereClause .= " AND b.jalur_id IN ($inJalur)";
@@ -121,9 +123,10 @@ $stmtAnggota = $conn->prepare("
     ORDER BY id ASC
 ");
 
-// Batch ambil rincian add-ons per booking untuk kolom split per item
+// Batch ambil rincian add-ons per booking untuk kolom split per item (gabungkan case-insensitive)
 $bookingAddonsMap = [];
 $kolomAddons = [];
+$addonCanonicalMap = [];
 if (!empty($data)) {
     $allIds = array_map(fn($r) => (int)$r['id'], $data);
     $inAllIds = implode(',', array_fill(0, count($allIds), '?'));
@@ -131,7 +134,12 @@ if (!empty($data)) {
     $stmtBatchAddons->execute($allIds);
     foreach ($stmtBatchAddons->fetchAll(PDO::FETCH_ASSOC) as $ba) {
         $bid = (int)$ba['booking_id'];
-        $nama = $ba['nama_tiket'];
+        $namaNorm = normalizeNamaTiket($ba['nama_tiket']);
+        $namaKey = strtolower($namaNorm);
+        if (!isset($addonCanonicalMap[$namaKey])) {
+            $addonCanonicalMap[$namaKey] = $namaNorm;
+        }
+        $nama = $addonCanonicalMap[$namaKey];
         if (!isset($bookingAddonsMap[$bid][$nama])) {
             $bookingAddonsMap[$bid][$nama] = ['qty' => 0, 'subtotal' => 0.0];
         }
@@ -189,7 +197,7 @@ if (!empty($filter_jalur)) {
     $stmtNamaJalur = $conn->prepare("SELECT nama_jalur FROM jalur_wisata WHERE id = ?");
     $stmtNamaJalur->execute([$filter_jalur]);
     $namaJalurFilter = $stmtNamaJalur->fetchColumn() ?: 'Semua Jalur Pendakian';
-} elseif ($isAdminJalur && !empty($myJalurIds)) {
+} elseif ($isScopedJalur && !empty($myJalurIds)) {
     $inJ = implode(',', array_fill(0, count($myJalurIds), '?'));
     $stmtNamaJalur = $conn->prepare("SELECT nama_jalur FROM jalur_wisata WHERE id IN ($inJ)");
     $stmtNamaJalur->execute($myJalurIds);
@@ -283,7 +291,7 @@ echo "\xEF\xBB\xBF";
     </style>
 </head>
 <body>
-    <div class="report-title"><?= $isAdminJalur ? 'LAPORAN DATA PENDAFTARAN &amp; DANA PBPJWA JALUR TNGC' : 'LAPORAN DATA PENDAFTARAN &amp; PEMBAYARAN TIKET PENDAKIAN TNGC' ?></div>
+    <div class="report-title"><?= $isAdminJalur ? 'LAPORAN DATA PENDAFTARAN &amp; DANA PBPJWA JALUR TNGC' : ($isAdminMedis ? 'LAPORAN DATA PEMERIKSAAN KESEHATAN (ADMIN MEDIS) TNGC' : 'LAPORAN DATA PENDAFTARAN &amp; PEMBAYARAN TIKET PENDAKIAN TNGC') ?></div>
     <div class="report-meta">
         <strong>Jalur:</strong> <?= $e($namaJalurFilter) ?> &nbsp;|&nbsp;
         <strong>Periode Naik:</strong> <?= $e($periodeLabel) ?> &nbsp;|&nbsp;
@@ -313,10 +321,14 @@ echo "\xEF\xBB\xBF";
                 <th>Status Kunjungan</th>
                 <th>Status Bayar</th>
                 <th>Tgl Bayar</th>
-                <th>Setor PBPJWA (Jalur)</th>
                 <?php if ($isAdminJalur): ?>
+                    <th>Setor PBPJWA (Jalur)</th>
                     <th>Dana PBPJWA (Rp)</th>
+                <?php elseif ($isAdminMedis): ?>
+                    <th>Setor Kesehatan (Dokter)</th>
+                    <th>Dana Pemeriksaan Kesehatan (Rp)</th>
                 <?php else: ?>
+                    <th>Setor PBPJWA (Jalur)</th>
                     <th>Setor Kesehatan (Dokter)</th>
                     <th>Tiket Masuk (Rp)</th>
                     <?php foreach ($kolomAddons as $ka): ?>
@@ -334,9 +346,12 @@ echo "\xEF\xBB\xBF";
             $grandTotalAddons = array_fill_keys($kolomAddons, 0.0);
             $grandTotalTagihan = 0.0;
             $grandTotalPbpjwa = 0.0;
+            $grandTotalDokter = 0.0;
             $pbpjwaPaidSetor = 0.0;
             $pbpjwaPaidBelum = 0.0;
-            $totalCols = $isAdminJalur ? 17 : (19 + count($kolomAddons));
+            $dokterPaidSetor = 0.0;
+            $dokterPaidBelum = 0.0;
+            $totalCols = ($isAdminJalur || $isAdminMedis) ? 17 : (19 + count($kolomAddons));
 
             if (empty($data)):
             ?>
@@ -414,12 +429,17 @@ echo "\xEF\xBB\xBF";
                     $grandTotalTiketMasuk += $tiketMasukRow;
                     $grandTotalTagihan += $totalBayar;
                     $grandTotalPbpjwa += $pbpjwaRow;
+                    $grandTotalDokter += $dokterRow;
 
                     // Akumulasi tabel Ringkasan Split (khusus transaksi Paid)
                     if ($statusBayar === 'Paid') {
                         if ($pbpjwaRow > 0) {
                             if ($isSetorPbpjwa) $pbpjwaPaidSetor += $pbpjwaRow;
                             else $pbpjwaPaidBelum += $pbpjwaRow;
+                        }
+                        if ($dokterRow > 0) {
+                            if ($isSetorDokter) $dokterPaidSetor += $dokterRow;
+                            else $dokterPaidBelum += $dokterRow;
                         }
 
                         $splitSummary['__tiket_masuk__']['qty'] += $jmlPeserta;
@@ -456,10 +476,14 @@ echo "\xEF\xBB\xBF";
                     <td class="text-center"><?= $e($row['status_kunjungan'] ?? 'Booking') ?></td>
                     <td class="text-center <?= $statusClass ?>"><?= $e($statusBayar) ?></td>
                     <td class="text-center"><?= $e($tglBayarStr) ?></td>
-                    <td class="text-center <?= $setorPbpjwaClass ?>"><?= $e($statusSetorPbpjwaStr) ?></td>
                     <?php if ($isAdminJalur): ?>
+                        <td class="text-center <?= $setorPbpjwaClass ?>"><?= $e($statusSetorPbpjwaStr) ?></td>
                         <td class="text-currency"><?= $pbpjwaRow ?></td>
+                    <?php elseif ($isAdminMedis): ?>
+                        <td class="text-center <?= $setorDokterClass ?>"><?= $e($statusSetorDokterStr) ?></td>
+                        <td class="text-currency"><?= $dokterRow ?></td>
                     <?php else: ?>
+                        <td class="text-center <?= $setorPbpjwaClass ?>"><?= $e($statusSetorPbpjwaStr) ?></td>
                         <td class="text-center <?= $setorDokterClass ?>"><?= $e($statusSetorDokterStr) ?></td>
                         <td class="text-currency"><?= $tiketMasukRow ?></td>
                         <?php foreach ($kolomAddons as $ka):
@@ -484,6 +508,9 @@ echo "\xEF\xBB\xBF";
                 <?php if ($isAdminJalur): ?>
                     <td colspan="4"></td>
                     <td class="text-currency"><?= $grandTotalPbpjwa ?></td>
+                <?php elseif ($isAdminMedis): ?>
+                    <td colspan="4"></td>
+                    <td class="text-currency"><?= $grandTotalDokter ?></td>
                 <?php else: ?>
                     <td colspan="5"></td>
                     <td class="text-currency"><?= $grandTotalTiketMasuk ?></td>
@@ -521,6 +548,33 @@ echo "\xEF\xBB\xBF";
             <tr class="total-row">
                 <td class="text-right">TOTAL DANA PBPJWA (PAID)</td>
                 <td class="text-currency"><?= $pbpjwaPaidSetor + $pbpjwaPaidBelum ?></td>
+            </tr>
+        </tfoot>
+    </table>
+    <?php elseif ($isAdminMedis && !empty($data)): ?>
+    <br>
+    <div class="report-title" style="font-size: 12pt; margin-top: 12px;">RINGKASAN DANA PEMERIKSAAN KESEHATAN (STATUS PAID)</div>
+    <table class="data-table" border="1" style="width: auto; min-width: 540px;">
+        <thead>
+            <tr>
+                <th>Keterangan Dana Pemeriksaan Kesehatan</th>
+                <th>Nominal (Rp)</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr class="row-odd">
+                <td><strong>Kesehatan Sudah Disetor Bendahara</strong></td>
+                <td class="text-currency badge-paid"><?= $dokterPaidSetor ?></td>
+            </tr>
+            <tr class="row-even">
+                <td><strong>Kesehatan Belum Disetor Bendahara</strong></td>
+                <td class="text-currency badge-pending"><?= $dokterPaidBelum ?></td>
+            </tr>
+        </tbody>
+        <tfoot>
+            <tr class="total-row">
+                <td class="text-right">TOTAL DANA PEMERIKSAAN KESEHATAN (PAID)</td>
+                <td class="text-currency"><?= $dokterPaidSetor + $dokterPaidBelum ?></td>
             </tr>
         </tfoot>
     </table>

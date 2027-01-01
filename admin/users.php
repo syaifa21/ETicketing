@@ -146,12 +146,14 @@ $jalurList = $conn->query("SELECT id, nama_jalur FROM jalur_wisata WHERE status 
                                     <span class="badge bg-danger"><?= $u['role_name'] ?></span>
                                 <?php elseif($u['role_name'] === 'Bendahara'): ?>
                                     <span class="badge bg-warning text-dark"><?= $u['role_name'] ?></span>
+                                <?php elseif($u['role_name'] === 'Admin Medis'): ?>
+                                    <span class="badge bg-primary"><i class="fas fa-user-md me-1"></i><?= $u['role_name'] ?></span>
                                 <?php else: ?>
                                     <span class="badge bg-info text-dark"><?= $u['role_name'] ?></span>
                                 <?php endif; ?>
                             </td>
                             <td>
-                                <?php if($u['role_name'] === 'Admin Jalur' && ($u['nama_jalur'] || !empty($u['nama_jalur_2']))): ?>
+                                <?php if(in_array($u['role_name'], ['Admin Jalur', 'Admin Medis'], true) && ($u['nama_jalur'] || !empty($u['nama_jalur_2']))): ?>
                                     <?php if(!empty($u['nama_jalur'])): ?>
                                         <span class="badge bg-success bg-opacity-10 text-success border border-success me-1 mb-1">
                                             <i class="fas fa-map-marker-alt"></i> <?= htmlspecialchars($u['nama_jalur']) ?>
@@ -162,6 +164,8 @@ $jalurList = $conn->query("SELECT id, nama_jalur FROM jalur_wisata WHERE status 
                                             <i class="fas fa-map-marker-alt"></i> <?= htmlspecialchars($u['nama_jalur_2']) ?>
                                         </span>
                                     <?php endif; ?>
+                                <?php elseif($u['role_name'] === 'Admin Medis'): ?>
+                                    <span class="badge bg-primary bg-opacity-10 text-primary border border-primary"><i class="fas fa-globe me-1"></i>Semua Jalur (Medis)</span>
                                 <?php else: ?>
                                     <span class="text-muted fst-italic">Semua / Tidak Relevan</span>
                                 <?php endif; ?>
@@ -220,23 +224,23 @@ $jalurList = $conn->query("SELECT id, nama_jalur FROM jalur_wisata WHERE status 
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <!-- Container untuk Jalur (Hanya muncul jika rolenya Admin Jalur / Pengelola) -->
+                <!-- Container untuk Jalur (Muncul untuk Admin Jalur [wajib] & Admin Medis [opsional]) -->
                 <div class="mb-3" id="jalurContainer" style="display: none;">
-                    <label class="form-label small fw-bold text-success"><i class="fas fa-map-marker-alt"></i> Jalur Wisata 1 / Utama (Wajib)</label>
+                    <label class="form-label small fw-bold text-success" id="labelJalur1"><i class="fas fa-map-marker-alt"></i> Jalur Wisata 1 / Utama (Wajib)</label>
                     <select name="jalur_id" id="input_jalur_id" class="form-select border-success mb-2">
-                        <option value="">-- Pilih Jalur 1 --</option>
+                        <option value="">-- Semua Jalur / Pilih Jalur 1 --</option>
                         <?php foreach($jalurList as $j): ?>
                             <option value="<?= $j['id'] ?>"><?= htmlspecialchars($j['nama_jalur']) ?></option>
                         <?php endforeach; ?>
                     </select>
                     <label class="form-label small fw-bold text-success mt-1"><i class="fas fa-map-signs"></i> Jalur Wisata 2 (Opsional)</label>
                     <select name="jalur_id_2" id="input_jalur_id_2" class="form-select border-success">
-                        <option value="">-- Tidak Ada (Hanya 1 Jalur) --</option>
+                        <option value="">-- Tidak Ada --</option>
                         <?php foreach($jalurList as $j): ?>
                             <option value="<?= $j['id'] ?>"><?= htmlspecialchars($j['nama_jalur']) ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <small class="text-muted d-block mt-1">Admin Jalur dapat memegang 1 atau maksimal 2 jalur wisata sekaligus.</small>
+                    <small class="text-muted d-block mt-1" id="hintJalurAdd">Admin Jalur wajib pilih minimal 1 jalur (maks 2). Untuk Admin Medis bersifat opsional (kosongkan jika akses semua jalur).</small>
                 </div>
             </div>
             <div class="modal-footer bg-light">
@@ -279,22 +283,22 @@ $jalurList = $conn->query("SELECT id, nama_jalur FROM jalur_wisata WHERE status 
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <div class="mb-3" id="editJalurContainer_<?= $u['id'] ?>" style="<?= $u['role_name'] === 'Admin Jalur' ? 'display: block;' : 'display: none;' ?>">
-                    <label class="form-label small fw-bold text-success"><i class="fas fa-map-marker-alt"></i> Jalur Wisata 1 / Utama (Wajib)</label>
+                <div class="mb-3" id="editJalurContainer_<?= $u['id'] ?>" style="<?= in_array($u['role_name'], ['Admin Jalur', 'Admin Medis'], true) ? 'display: block;' : 'display: none;' ?>">
+                    <label class="form-label small fw-bold text-success" id="editLabelJalur1_<?= $u['id'] ?>"><i class="fas fa-map-marker-alt"></i> <?= $u['role_name'] === 'Admin Medis' ? 'Jalur Tugas 1 (Opsional - Kosongkan u/ Semua Jalur)' : 'Jalur Wisata 1 / Utama (Wajib)' ?></label>
                     <select name="jalur_id" id="edit_input_jalur_id_<?= $u['id'] ?>" class="form-select border-success mb-2" <?= $u['role_name'] === 'Admin Jalur' ? 'required' : '' ?>>
-                        <option value="">-- Pilih Jalur 1 --</option>
+                        <option value="">-- Semua Jalur / Pilih Jalur 1 --</option>
                         <?php foreach($jalurList as $j): ?>
                             <option value="<?= $j['id'] ?>" <?= $j['id'] == $u['jalur_id'] ? 'selected' : '' ?>><?= htmlspecialchars($j['nama_jalur']) ?></option>
                         <?php endforeach; ?>
                     </select>
                     <label class="form-label small fw-bold text-success mt-1"><i class="fas fa-map-signs"></i> Jalur Wisata 2 (Opsional)</label>
                     <select name="jalur_id_2" id="edit_input_jalur_id_2_<?= $u['id'] ?>" class="form-select border-success">
-                        <option value="">-- Tidak Ada (Hanya 1 Jalur) --</option>
+                        <option value="">-- Tidak Ada --</option>
                         <?php foreach($jalurList as $j): ?>
                             <option value="<?= $j['id'] ?>" <?= (!empty($u['jalur_id_2']) && $j['id'] == $u['jalur_id_2']) ? 'selected' : '' ?>><?= htmlspecialchars($j['nama_jalur']) ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <small class="text-muted d-block mt-1">Admin Jalur dapat memegang 1 atau maksimal 2 jalur wisata sekaligus.</small>
+                    <small class="text-muted d-block mt-1">Admin Jalur wajib pilih minimal 1 jalur (maks 2). Untuk Admin Medis opsional (kosongkan jika pegang semua jalur).</small>
                 </div>
             </div>
             <div class="modal-footer bg-light">
@@ -314,10 +318,16 @@ $jalurList = $conn->query("SELECT id, nama_jalur FROM jalur_wisata WHERE status 
         const jalurContainer = document.getElementById('jalurContainer');
         const inputJalur = document.getElementById('input_jalur_id');
         const inputJalur2 = document.getElementById('input_jalur_id_2');
+        const labelJalur1 = document.getElementById('labelJalur1');
         
         if (roleName === 'Admin Jalur') {
             jalurContainer.style.display = 'block';
             inputJalur.required = true;
+            if (labelJalur1) labelJalur1.innerHTML = '<i class="fas fa-map-marker-alt"></i> Jalur Wisata 1 / Utama (Wajib)';
+        } else if (roleName === 'Admin Medis') {
+            jalurContainer.style.display = 'block';
+            inputJalur.required = false;
+            if (labelJalur1) labelJalur1.innerHTML = '<i class="fas fa-map-marker-alt"></i> Jalur Tugas 1 (Opsional - Kosongkan u/ Semua Jalur)';
         } else {
             jalurContainer.style.display = 'none';
             inputJalur.required = false;
@@ -333,10 +343,16 @@ $jalurList = $conn->query("SELECT id, nama_jalur FROM jalur_wisata WHERE status 
         const jalurContainer = document.getElementById('editJalurContainer_' + id);
         const inputJalur = document.getElementById('edit_input_jalur_id_' + id);
         const inputJalur2 = document.getElementById('edit_input_jalur_id_2_' + id);
+        const labelJalur1 = document.getElementById('editLabelJalur1_' + id);
         
         if (roleName === 'Admin Jalur') {
             jalurContainer.style.display = 'block';
             inputJalur.required = true;
+            if (labelJalur1) labelJalur1.innerHTML = '<i class="fas fa-map-marker-alt"></i> Jalur Wisata 1 / Utama (Wajib)';
+        } else if (roleName === 'Admin Medis') {
+            jalurContainer.style.display = 'block';
+            inputJalur.required = false;
+            if (labelJalur1) labelJalur1.innerHTML = '<i class="fas fa-map-marker-alt"></i> Jalur Tugas 1 (Opsional - Kosongkan u/ Semua Jalur)';
         } else {
             jalurContainer.style.display = 'none';
             inputJalur.required = false;

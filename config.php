@@ -197,6 +197,22 @@ try {
     try {
         $conn->exec("ALTER TABLE jalur_wisata ADD COLUMN min_hari_booking INT NOT NULL DEFAULT 1 AFTER durasi_hari");
     } catch(PDOException $e) {}
+
+    // Auto-migration: Pastikan role 'Admin Medis' (Pemeriksaan Kesehatan / Dokter) tersedia di tabel roles
+    try {
+        $stmtRoleMedis = $conn->query("SELECT COUNT(*) FROM roles WHERE name = 'Admin Medis'");
+        if ($stmtRoleMedis && (int)$stmtRoleMedis->fetchColumn() === 0) {
+            $conn->exec("INSERT INTO roles (name) VALUES ('Admin Medis')");
+        }
+    } catch(PDOException $e) {}
+
+    // Auto-migration: Samakan penulisan nama add-on agar tidak pecah menjadi 2 baris karena beda huruf besar/kecil
+    try {
+        $conn->exec("UPDATE tiket_custom SET nama_tiket = 'pemeriksaan kesehatan' WHERE LOWER(TRIM(nama_tiket)) = 'pemeriksaan kesehatan' AND BINARY nama_tiket != 'pemeriksaan kesehatan'");
+        $conn->exec("UPDATE booking_addons SET nama_tiket = 'pemeriksaan kesehatan' WHERE LOWER(TRIM(nama_tiket)) = 'pemeriksaan kesehatan' AND BINARY nama_tiket != 'pemeriksaan kesehatan'");
+        $conn->exec("UPDATE tiket_custom SET nama_tiket = 'Tarif PBPJWA' WHERE LOWER(TRIM(nama_tiket)) = 'tarif pbpjwa' AND BINARY nama_tiket != 'Tarif PBPJWA'");
+        $conn->exec("UPDATE booking_addons SET nama_tiket = 'Tarif PBPJWA' WHERE LOWER(TRIM(nama_tiket)) = 'tarif pbpjwa' AND BINARY nama_tiket != 'Tarif PBPJWA'");
+    } catch(PDOException $e) {}
     
     // Insert default setting if empty
     $stmtCek = $conn->query("SELECT COUNT(*) FROM pengaturan_tiket");
@@ -292,6 +308,21 @@ function formatWaNumber($no) {
 }
 
 /**
+ * Normalisasi nama item tiket/add-on agar beda kapitalisasi tidak memecah baris rekap/split.
+ */
+function normalizeNamaTiket($nama) {
+    $clean = trim(preg_replace('/\s+/', ' ', (string)$nama));
+    $lower = strtolower($clean);
+    if ($lower === 'pemeriksaan kesehatan') {
+        return 'pemeriksaan kesehatan';
+    }
+    if ($lower === 'tarif pbpjwa') {
+        return 'Tarif PBPJWA';
+    }
+    return $clean;
+}
+
+/**
  * Deteksi kategori item add-on untuk keperluan splitting setoran:
  * - 'pbpjwa'  : disetor Bendahara ke Admin Jalur
  * - 'dokter'  : Cek Kesehatan, disetor Bendahara ke Dokter
@@ -309,11 +340,11 @@ function getItemSetorCategory($namaTiket) {
 }
 
 /**
- * Mengambil daftar ID jalur (1 atau 2 jalur) yang dipegang oleh Admin Jalur yang sedang login.
+ * Mengambil daftar ID jalur (1 atau 2 jalur) yang dipegang oleh Admin Jalur / Admin Medis yang sedang login.
  */
 function getAdminJalurIds() {
     global $conn;
-    if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Admin Jalur') {
+    if (!isset($_SESSION['role']) || !in_array($_SESSION['role'], ['Admin Jalur', 'Admin Medis'], true)) {
         return [];
     }
     $ids = [];

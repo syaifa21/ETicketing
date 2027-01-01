@@ -8,7 +8,9 @@ if (!isset($_SESSION['role'])) {
 }
 
 $isAdminJalur = ($_SESSION['role'] === 'Admin Jalur');
-$myJalurIds = $isAdminJalur ? getAdminJalurIds() : [];
+$isAdminMedis = ($_SESSION['role'] === 'Admin Medis');
+$myJalurIds = ($isAdminJalur || $isAdminMedis) ? getAdminJalurIds() : [];
+$isScopedJalur = $isAdminJalur || ($isAdminMedis && !empty($myJalurIds));
 
 // Validasi input tanggal (default hari ini)
 $filter_date = date('Y-m-d');
@@ -25,7 +27,7 @@ if (!in_array($range_days, [7, 14, 30], true)) {
 }
 
 // Ambil daftar jalur sesuai hak akses
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     if (!empty($myJalurIds)) {
         $inJ = implode(',', array_fill(0, count($myJalurIds), '?'));
         $stmtJalur = $conn->prepare("SELECT id, nama_jalur, kuota_harian, status FROM jalur_wisata WHERE id IN ($inJ) ORDER BY nama_jalur ASC");

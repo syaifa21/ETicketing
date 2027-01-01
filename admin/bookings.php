@@ -8,8 +8,11 @@ if (!isset($_SESSION['role'])) {
 }
 
 $isAdminJalur = ($_SESSION['role'] === 'Admin Jalur');
-$myJalurIds = $isAdminJalur ? getAdminJalurIds() : [];
+$isAdminMedis = ($_SESSION['role'] === 'Admin Medis');
+$myJalurIds = ($isAdminJalur || $isAdminMedis) ? getAdminJalurIds() : [];
+$isScopedJalur = $isAdminJalur || ($isAdminMedis && !empty($myJalurIds));
 $canValidate = ($_SESSION['role'] === 'Super Admin' || $_SESSION['role'] === 'Bendahara');
+$canDeleteExpired = ($canValidate || $isAdminJalur);
 
 // Helper untuk mempertahankan filter URL saat redirect
 $redirectBack = "bookings.php";
@@ -513,8 +516,135 @@ if (isset($_POST['extend_expire']) && $canValidate) {
     exit;
 }
 
-// Proses Hapus Booking Expired
+// AJAX: Ambil daftar transaksi Expired untuk Pop-up Hapus Massal Expired - Super Admin / Bendahara / Admin Jalur
+if (isset($_GET['ajax_expired_list']) && $canDeleteExpired) {
+    header('Content-Type: application/json');
+    try {
+        $reqJalurExp = isset($_GET['jalur_id']) ? (int)$_GET['jalur_id'] : 0;
+        $expWhere = "WHERE b.status_pembayaran = 'Expired'";
+        $expParams = [];
+
+        if ($isAdminJalur) {
+            if (empty($myJalurIds)) {
+                echo json_encode(['status' => 'success', 'items' => []]);
+                exit;
+            }
+            if ($reqJalurExp > 0 && in_array($reqJalurExp, $myJalurIds, true)) {
+                $expWhere .= " AND b.jalur_id = ?";
+                $expParams[] = $reqJalurExp;
+            } else {
+                $inJ = implode(',', array_fill(0, count($myJalurIds), '?'));
+                $expWhere .= " AND b.jalur_id IN ($inJ)";
+                $expParams = array_merge($expParams, $myJalurIds);
+            }
+        } elseif ($reqJalurExp > 0) {
+            $expWhere .= " AND b.jalur_id = ?";
+            $expParams[] = $reqJalurExp;
+        }
+
+        $sqlExp = "
+            SELECT b.id, b.kode_booking, b.created_at, b.tanggal_masuk, b.total_pembayaran,
+                   COALESCE(j.nama_jalur, '-') AS nama_jalur,
+                   (SELECT COUNT(*) FROM peserta p1 WHERE p1.booking_id = b.id) AS jumlah_peserta,
+                   (SELECT p2.nama_lengkap FROM peserta p2 WHERE p2.booking_id = b.id ORDER BY p2.is_ketua DESC, p2.id ASC LIMIT 1) AS nama_ketua
+            FROM bookings b
+            LEFT JOIN jalur_wisata j ON b.jalur_id = j.id
+            $expWhere
+            ORDER BY b.created_at ASC, b.id ASC
+        ";
+        $stmtExp = $conn->prepare($sqlExp);
+        $stmtExp->execute($expParams);
+        $rows = [];
+        foreach ($stmtExp->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $rows[] = [
+                'id' => (int)$r['id'],
+                'kode_booking' => $r['kode_booking'],
+                'nama_jalur' => $r['nama_jalur'],
+                'nama_ketua' => $r['nama_ketua'] ?: '-',
+                'jumlah_peserta' => (int)$r['jumlah_peserta'],
+                'created_at' => !empty($r['created_at']) ? date('d M Y H:i', strtotime($r['created_at'])) : '-',
+                'tanggal_masuk' => !empty($r['tanggal_masuk']) ? date('d M Y', strtotime($r['tanggal_masuk'])) : '-',
+                'total_pembayaran' => (float)$r['total_pembayaran'],
+            ];
+        }
+        $stmtExp->closeCursor();
+        echo json_encode(['status' => 'success', 'items' => $rows]);
+    } catch (Exception $e) {
+        echo json_encode(['status' => 'error', 'message' => 'Gagal memuat daftar booking Expired.']);
+    }
+    exit;
+}
+
+// Proses Hapus Massal Booking Expired (Aman dalam Transaksi DB, hanya status Expired)
+if (isset($_POST['bulk_delete_expired']) && $canDeleteExpired) {
+    $ids = isset($_POST['expired_ids']) && is_array($_POST['expired_ids']) ? array_map('intval', $_POST['expired_ids']) : [];
+    $ids = array_values(array_unique(array_filter($ids, fn($v) => $v > 0)));
+
+    if (!empty($ids)) {
+        try {
+            $conn->beginTransaction();
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $checkParams = $ids;
+            $jalurScopeSql = '';
+            if ($isAdminJalur) {
+                if (empty($myJalurIds)) {
+                    throw new Exception("Akses jalur tidak ditemukan.");
+                }
+                $inMyJ = implode(',', array_fill(0, count($myJalurIds), '?'));
+                $jalurScopeSql = " AND jalur_id IN ($inMyJ)";
+                $checkParams = array_merge($checkParams, $myJalurIds);
+            }
+
+            // Ambil hanya ID yang BENAR-BENAR berstatus Expired (dan dalam jalur akses jika Admin Jalur)
+            $stmtValidExp = $conn->prepare("SELECT id, bukti_bayar FROM bookings WHERE id IN ($placeholders) AND status_pembayaran = 'Expired' $jalurScopeSql");
+            $stmtValidExp->execute($checkParams);
+            $validRows = $stmtValidExp->fetchAll(PDO::FETCH_ASSOC);
+            $stmtValidExp->closeCursor();
+
+            $validIds = [];
+            $filesToUnlink = [];
+            foreach ($validRows as $vr) {
+                $validIds[] = (int)$vr['id'];
+                if (!empty($vr['bukti_bayar'])) {
+                    $filesToUnlink[] = '../' . $vr['bukti_bayar'];
+                }
+            }
+
+            if (!empty($validIds)) {
+                $delPlaceholders = implode(',', array_fill(0, count($validIds), '?'));
+                $conn->prepare("DELETE FROM peserta WHERE booking_id IN ($delPlaceholders)")->execute($validIds);
+                $conn->prepare("DELETE FROM booking_addons WHERE booking_id IN ($delPlaceholders)")->execute($validIds);
+                $stmtDelB = $conn->prepare("DELETE FROM bookings WHERE id IN ($delPlaceholders) AND status_pembayaran = 'Expired'");
+                $stmtDelB->execute($validIds);
+                $deletedCount = $stmtDelB->rowCount();
+                $conn->commit();
+
+                foreach ($filesToUnlink as $fp) {
+                    if (file_exists($fp)) @unlink($fp);
+                }
+                $_SESSION['success'] = "{$deletedCount} data pendaftaran Expired berhasil dihapus secara permanen!";
+            } else {
+                $conn->rollBack();
+                $_SESSION['error'] = "Tidak ada data Expired valid yang dapat dihapus.";
+            }
+        } catch (Exception $e) {
+            if ($conn->inTransaction()) $conn->rollBack();
+            $_SESSION['error'] = "Terjadi kesalahan saat menghapus massal data Expired.";
+        }
+    } else {
+        $_SESSION['error'] = "Pilih minimal satu data Expired untuk dihapus.";
+    }
+    header("Location: $redirectBack");
+    exit;
+}
+
+// Proses Hapus Booking Expired (Satuan)
 if (isset($_POST['delete_booking'])) {
+    if (!$canDeleteExpired) {
+        $_SESSION['error'] = "Akses ditolak! Anda tidak memiliki hak menghapus data pendaftaran.";
+        header("Location: $redirectBack");
+        exit;
+    }
     $id = (int)$_POST['booking_id'];
     
     // Pastikan hanya yang statusnya Expired yang bisa dihapus (dan sesuai jalur jika Admin Jalur)
@@ -542,12 +672,29 @@ if (isset($_POST['delete_booking'])) {
 
 // Ambil daftar jalur untuk dropdown filter
 $jalurOptions = $conn->query("SELECT id, nama_jalur FROM jalur_wisata ORDER BY nama_jalur ASC")->fetchAll();
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     $jalurOptions = array_values(array_filter($jalurOptions, fn($j) => in_array((int)$j['id'], $myJalurIds, true)));
 }
 
+// Hitung jumlah booking Expired yang tersedia dalam hak akses (untuk badge tombol Hapus Massal Expired)
+$totalExpiredAvail = 0;
+if ($canDeleteExpired) {
+    if ($isAdminJalur) {
+        if (!empty($myJalurIds)) {
+            $inExpCnt = implode(',', array_fill(0, count($myJalurIds), '?'));
+            $stmtExpCnt = $conn->prepare("SELECT COUNT(*) FROM bookings WHERE status_pembayaran = 'Expired' AND jalur_id IN ($inExpCnt)");
+            $stmtExpCnt->execute($myJalurIds);
+            $totalExpiredAvail = (int)$stmtExpCnt->fetchColumn();
+            $stmtExpCnt->closeCursor();
+        }
+    } else {
+        $stmtExpCnt = $conn->query("SELECT COUNT(*) FROM bookings WHERE status_pembayaran = 'Expired'");
+        $totalExpiredAvail = $stmtExpCnt ? (int)$stmtExpCnt->fetchColumn() : 0;
+    }
+}
+
 // Filter
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     if (count($myJalurIds) === 1) {
         $filter_jalur = $myJalurIds[0];
     } else {
@@ -564,7 +711,7 @@ $pay_start_date = ($canValidate && isset($_GET['pay_start_date']) && $isValidDat
 $pay_end_date = ($canValidate && isset($_GET['pay_end_date']) && $isValidDate($_GET['pay_end_date'])) ? $_GET['pay_end_date'] : '';
 $filter_status = isset($_GET['status_kunjungan']) ? $_GET['status_kunjungan'] : '';
 $filter_bayar = isset($_GET['status_pembayaran']) ? $_GET['status_pembayaran'] : '';
-$allowedSetorFilters = $canValidate ? ['0', '1', 'pbpjwa_1', 'pbpjwa_0', 'dokter_1', 'dokter_0'] : ['pbpjwa_1', 'pbpjwa_0'];
+$allowedSetorFilters = $canValidate ? ['0', '1', 'pbpjwa_1', 'pbpjwa_0', 'dokter_1', 'dokter_0'] : ($isAdminMedis ? ['dokter_1', 'dokter_0'] : ['pbpjwa_1', 'pbpjwa_0']);
 $filter_setor = (isset($_GET['status_setor']) && in_array($_GET['status_setor'], $allowedSetorFilters, true)) ? $_GET['status_setor'] : '';
 $search_kode = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
 $qsParams = [];
@@ -578,7 +725,7 @@ $params = [];
 if (!empty($filter_jalur)) {
     $whereClause .= " AND b.jalur_id = ?";
     $params[] = $filter_jalur;
-} elseif ($isAdminJalur) {
+} elseif ($isScopedJalur) {
     if (!empty($myJalurIds)) {
         $inJalur = implode(',', array_fill(0, count($myJalurIds), '?'));
         $whereClause .= " AND b.jalur_id IN ($inJalur)";
@@ -644,9 +791,10 @@ $stmt = $conn->prepare("
 $stmt->execute($params);
 $bookings = $stmt->fetchAll();
 
-// Ambil rincian add-ons secara batch untuk seluruh booking yang tampil
+// Ambil rincian add-ons secara batch untuk seluruh booking yang tampil (gabungkan case-insensitive)
 $bookingAddonsMap = [];
 $kolomAddons = [];
+$addonCanonicalMap = [];
 if (!empty($bookings)) {
     $bookingIds = array_map(fn($bk) => (int)$bk['id'], $bookings);
     $inIds = implode(',', array_fill(0, count($bookingIds), '?'));
@@ -654,7 +802,12 @@ if (!empty($bookings)) {
     $stmtBatchAddons->execute($bookingIds);
     foreach ($stmtBatchAddons->fetchAll(PDO::FETCH_ASSOC) as $ba) {
         $bid = (int)$ba['booking_id'];
-        $nama = $ba['nama_tiket'];
+        $namaNorm = normalizeNamaTiket($ba['nama_tiket']);
+        $namaKey = strtolower($namaNorm);
+        if (!isset($addonCanonicalMap[$namaKey])) {
+            $addonCanonicalMap[$namaKey] = $namaNorm;
+        }
+        $nama = $addonCanonicalMap[$namaKey];
         if (!isset($bookingAddonsMap[$bid][$nama])) {
             $bookingAddonsMap[$bid][$nama] = ['qty' => 0, 'subtotal' => 0.0];
         }
@@ -738,7 +891,7 @@ foreach ($kolomAddons as $ka) {
     ];
 }
 
-if ($canValidate || $isAdminJalur) {
+if ($canValidate || $isAdminJalur || $isAdminMedis) {
     foreach ($bookings as $bk) {
         if ($bk['status_pembayaran'] === 'Paid') {
             $amt = (float)$bk['total_pembayaran'];
@@ -849,6 +1002,9 @@ if ($canValidate || $isAdminJalur) {
             <?php if($canValidate): ?>
                 <h4 class="text-primary fw-bold mb-1"><i class="fas fa-money-check-alt"></i> Validasi Pembayaran</h4>
                 <p class="text-muted small mb-0">Hanya Super Admin & Bendahara yang dapat menyetujui (ACC) bukti pembayaran.</p>
+            <?php elseif($isAdminMedis): ?>
+                <h4 class="text-primary fw-bold mb-1"><i class="fas fa-stethoscope"></i> Data Pemeriksaan Kesehatan (Admin Medis)</h4>
+                <p class="text-muted small mb-0">Pantau data pendaki, nominal pemeriksaan kesehatan, dan status setoran dari Bendahara.</p>
             <?php else: ?>
                 <h4 class="text-info fw-bold mb-1"><i class="fas fa-users"></i> Data Pengunjung Jalur Anda</h4>
                 <p class="text-muted small mb-0">Anda hanya dapat melihat pengunjung yang mendaftar di jalur wisata ini.</p>
@@ -861,11 +1017,11 @@ if ($canValidate || $isAdminJalur) {
                 <label class="small fw-bold text-primary mb-1"><i class="fas fa-search"></i> Cari Kode Booking:</label>
                 <input type="text" name="q" value="<?= htmlspecialchars($search_kode) ?>" class="form-control form-control-sm border-primary" placeholder="Kode TNGC-... / Nama / NIK" style="min-width: 200px;">
             </div>
-            <?php if(!$isAdminJalur || count($myJalurIds) > 1): ?>
+            <?php if(!$isScopedJalur || count($myJalurIds) > 1): ?>
             <div>
                 <label class="small fw-bold text-secondary mb-1">Filter Jalur:</label>
                 <select name="jalur_id" class="form-select form-select-sm border-secondary" style="min-width: 170px;">
-                    <option value=""><?= $isAdminJalur ? 'Semua Jalur Anda' : 'Semua Jalur Wisata' ?></option>
+                    <option value=""><?= $isScopedJalur ? 'Semua Jalur Anda' : 'Semua Jalur Wisata' ?></option>
                     <?php foreach($jalurOptions as $opt): ?>
                         <option value="<?= $opt['id'] ?>" <?= ($filter_jalur == $opt['id']) ? 'selected' : '' ?>>
                             <?= htmlspecialchars($opt['nama_jalur']) ?>
@@ -891,6 +1047,15 @@ if ($canValidate || $isAdminJalur) {
                     <option value="pbpjwa_0" <?= ($filter_setor === 'pbpjwa_0' || $filter_setor === '0') ? 'selected' : '' ?>>PBPJWA (Jalur): Belum Setor</option>
                     <option value="dokter_1" <?= ($filter_setor === 'dokter_1') ? 'selected' : '' ?>>Kesehatan (Dokter): Sudah Setor</option>
                     <option value="dokter_0" <?= ($filter_setor === 'dokter_0') ? 'selected' : '' ?>>Kesehatan (Dokter): Belum Setor</option>
+                </select>
+            </div>
+            <?php elseif($isAdminMedis): ?>
+            <div>
+                <label class="small fw-bold text-info mb-1">Status Setor Kesehatan:</label>
+                <select name="status_setor" class="form-select form-select-sm border-info" style="min-width: 195px;">
+                    <option value="">Semua Setoran Kesehatan</option>
+                    <option value="dokter_1" <?= ($filter_setor === 'dokter_1') ? 'selected' : '' ?>>Sudah Disetor Bendahara</option>
+                    <option value="dokter_0" <?= ($filter_setor === 'dokter_0') ? 'selected' : '' ?>>Belum Disetor Bendahara</option>
                 </select>
             </div>
             <?php else: ?>
@@ -952,6 +1117,11 @@ if ($canValidate || $isAdminJalur) {
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-info fw-bold px-3" onclick="setorTerpilih('dokter')" title="Setor manual dari baris yang dicentang di tabel">
                     <i class="fas fa-user-md"></i> Setor Dokter Terpilih
+                </button>
+                <?php endif; ?>
+                <?php if($canDeleteExpired): ?>
+                <button type="button" class="btn btn-sm btn-danger fw-bold px-3 shadow-sm" onclick="openBulkDeleteExpiredModal()" title="Hapus banyak data Expired sekaligus secara aman">
+                    <i class="fas fa-trash-alt me-1"></i> Hapus Massal Expired (<?= $totalExpiredAvail ?>)
                 </button>
                 <?php endif; ?>
             </div>
@@ -1078,6 +1248,43 @@ if ($canValidate || $isAdminJalur) {
             </div>
         </div>
     </div>
+    <?php elseif($isAdminMedis): ?>
+    <!-- Ringkasan Dana Pemeriksaan Kesehatan Khusus Admin Medis -->
+    <div class="row g-3 mb-3">
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm bg-white border-start border-4 border-primary">
+                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
+                    <div>
+                        <small class="text-muted fw-bold d-block">Total Dana Kesehatan (Sesuai Filter)</small>
+                        <strong class="fs-5 text-primary">Rp <?= number_format($summaryDokterSetor + $summaryDokterBelum, 0, ',', '.') ?></strong>
+                    </div>
+                    <span class="badge bg-primary rounded-pill px-3 py-2"><?= $summaryDokterSetorCount + $summaryDokterBelumCount ?> Transaksi</span>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm bg-white border-start border-4 border-info">
+                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
+                    <div>
+                        <small class="text-muted fw-bold d-block">Kesehatan Sudah Disetor Bendahara</small>
+                        <strong class="fs-5 text-info">Rp <?= number_format($summaryDokterSetor, 0, ',', '.') ?></strong>
+                    </div>
+                    <span class="badge bg-info text-dark rounded-pill px-3 py-2"><?= $summaryDokterSetorCount ?> Transaksi</span>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm bg-white border-start border-4 border-warning">
+                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
+                    <div>
+                        <small class="text-muted fw-bold d-block">Kesehatan Belum Disetor Bendahara</small>
+                        <strong class="fs-5 text-warning">Rp <?= number_format($summaryDokterBelum, 0, ',', '.') ?></strong>
+                    </div>
+                    <span class="badge bg-warning text-dark rounded-pill px-3 py-2"><?= $summaryDokterBelumCount ?> Transaksi</span>
+                </div>
+            </div>
+        </div>
+    </div>
     <?php else: ?>
     <!-- Ringkasan Dana PBPJWA Khusus Admin Jalur -->
     <div class="row g-3 mb-3">
@@ -1130,11 +1337,13 @@ if ($canValidate || $isAdminJalur) {
                             <th>Kode Booking</th>
                             <th>Jalur & Tanggal</th>
                             <th>Total Peserta</th>
-                            <th><?= $isAdminJalur ? 'Dana PBPJWA (Rp)' : 'Tagihan (Rp)' ?></th>
+                            <th><?= $isAdminJalur ? 'Dana PBPJWA (Rp)' : ($isAdminMedis ? 'Dana Kesehatan (Rp)' : 'Tagihan (Rp)') ?></th>
                             <th>Status Kunjungan</th>
                             <th>Status &amp; Tgl Bayar</th>
                             <?php if($canValidate): ?>
                             <th class="text-center" style="min-width: 215px;">Status Setor (Jalur &amp; Dokter)</th>
+                            <?php elseif($isAdminMedis): ?>
+                            <th class="text-center">Setor Kesehatan</th>
                             <?php else: ?>
                             <th class="text-center">Setor PBPJWA</th>
                             <?php endif; ?>
@@ -1165,6 +1374,19 @@ if ($canValidate || $isAdminJalur) {
                                         <div class="text-muted" style="font-size: 0.75rem; line-height: 1.35;">
                                             <?php foreach ($b['addons_map'] as $adNama => $adInfo): ?>
                                                 <?php if (getItemSetorCategory($adNama) === 'pbpjwa'): ?>
+                                                    <div>&bull; <?= htmlspecialchars($adNama) ?> (x<?= (int)$adInfo['qty'] ?>)</div>
+                                                <?php endif; ?>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    <?php else: ?>
+                                        <span class="text-muted small">Rp 0</span>
+                                    <?php endif; ?>
+                                <?php elseif ($isAdminMedis): ?>
+                                    <?php if ($b['dokter_subtotal'] > 0): ?>
+                                        <div class="fw-bold text-primary">Rp <?= number_format($b['dokter_subtotal'], 0, ',', '.') ?></div>
+                                        <div class="text-muted" style="font-size: 0.75rem; line-height: 1.35;">
+                                            <?php foreach ($b['addons_map'] as $adNama => $adInfo): ?>
+                                                <?php if (getItemSetorCategory($adNama) === 'dokter'): ?>
                                                     <div>&bull; <?= htmlspecialchars($adNama) ?> (x<?= (int)$adInfo['qty'] ?>)</div>
                                                 <?php endif; ?>
                                             <?php endforeach; ?>
@@ -1288,6 +1510,21 @@ if ($canValidate || $isAdminJalur) {
                                     <div class="text-center"><span class="text-muted small">-</span></div>
                                 <?php endif; ?>
                             </td>
+                            <?php elseif($isAdminMedis): ?>
+                            <td class="text-center">
+                                <?php if($b['status_pembayaran'] === 'Paid' && $b['dokter_subtotal'] > 0): ?>
+                                    <?php if(!empty($b['sudah_setor_dokter'])): ?>
+                                        <span class="badge bg-info text-dark"><i class="fas fa-check"></i> Sudah Disetor</span>
+                                        <?php if(!empty($b['tanggal_setor_dokter'])): ?>
+                                            <br><small class="text-muted" style="font-size: 0.7rem;"><?= date('d M Y H:i', strtotime($b['tanggal_setor_dokter'])) ?></small>
+                                        <?php endif; ?>
+                                    <?php else: ?>
+                                        <span class="badge bg-warning text-dark"><i class="fas fa-clock"></i> Belum Disetor</span>
+                                    <?php endif; ?>
+                                <?php else: ?>
+                                    <span class="text-muted small">-</span>
+                                <?php endif; ?>
+                            </td>
                             <?php else: ?>
                             <td class="text-center">
                                 <?php if($b['status_pembayaran'] === 'Paid' && $b['pbpjwa_subtotal'] > 0): ?>
@@ -1362,7 +1599,7 @@ if ($canValidate || $isAdminJalur) {
                                 <?php endif; ?>
 
                                 <!-- Tombol Hapus untuk Expired -->
-                                <?php if($b['status_pembayaran'] === 'Expired'): ?>
+                                <?php if($canDeleteExpired && $b['status_pembayaran'] === 'Expired'): ?>
                                     <form method="POST" class="d-inline" onsubmit="return confirm('Apakah Anda yakin ingin menghapus data booking yang expired ini secara permanen?');">
                                         <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
                                         <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
@@ -1564,6 +1801,7 @@ if ($canValidate || $isAdminJalur) {
                                         <td class="text-muted">Tgl Bayar / Upload Bukti</td>
                                         <td class="fw-bold">: <?= !empty($b['tanggal_bayar']) ? date('d M Y H:i', strtotime($b['tanggal_bayar'])) : '-' ?></td>
                                     </tr>
+                                    <?php if (!$isAdminMedis): ?>
                                     <tr>
                                         <td class="text-muted">Status Setor PBPJWA</td>
                                         <td>:
@@ -1581,7 +1819,8 @@ if ($canValidate || $isAdminJalur) {
                                             <?php endif; ?>
                                         </td>
                                     </tr>
-                                    <?php if ($canValidate): ?>
+                                    <?php endif; ?>
+                                    <?php if ($canValidate || $isAdminMedis): ?>
                                     <tr>
                                         <td class="text-muted">Status Setor Kesehatan</td>
                                         <td>:
@@ -1627,7 +1866,7 @@ if ($canValidate || $isAdminJalur) {
                 <!-- Rincian Tagihan / Split per Item -->
                 <div class="card border shadow-none mb-3">
                     <div class="card-header bg-white fw-bold text-success py-2 small">
-                        <i class="fas fa-receipt me-1"></i> <?= $isAdminJalur ? 'Rincian Dana PBPJWA Jalur' : 'Rincian Pembayaran per Item' ?>
+                        <i class="fas fa-receipt me-1"></i> <?= $isAdminJalur ? 'Rincian Dana PBPJWA Jalur' : ($isAdminMedis ? 'Rincian Dana Pemeriksaan Kesehatan' : 'Rincian Pembayaran per Item') ?>
                     </div>
                     <div class="card-body p-0">
                         <div class="table-responsive">
@@ -1641,7 +1880,7 @@ if ($canValidate || $isAdminJalur) {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    <?php if (!$isAdminJalur): ?>
+                                    <?php if (!$isAdminJalur && !$isAdminMedis): ?>
                                     <tr>
                                         <td class="ps-3 fw-bold text-dark">
                                             <i class="fas fa-ticket-alt text-primary me-1"></i> Tiket Masuk (WNI/WNA)
@@ -1656,15 +1895,16 @@ if ($canValidate || $isAdminJalur) {
                                     foreach($addonList as $ad):
                                         $adCat = getItemSetorCategory($ad['nama_tiket']);
                                         if ($isAdminJalur && $adCat !== 'pbpjwa') continue;
+                                        if ($isAdminMedis && $adCat !== 'dokter') continue;
                                         $shownModalItems++;
                                     ?>
                                     <tr>
                                         <td class="ps-3 fw-bold text-secondary">
                                             <i class="fas <?= $adCat === 'pbpjwa' ? 'fa-route text-success' : ($adCat === 'dokter' ? 'fa-user-md text-info' : 'fa-tag text-secondary') ?> me-1"></i>
                                             <?= htmlspecialchars($ad['nama_tiket']) ?>
-                                            <?php if (!$isAdminJalur && $adCat === 'pbpjwa'): ?>
+                                            <?php if (!$isAdminJalur && !$isAdminMedis && $adCat === 'pbpjwa'): ?>
                                                 <span class="badge bg-success-subtle text-success ms-1" style="font-size: 0.68rem;">Setor Jalur</span>
-                                            <?php elseif (!$isAdminJalur && $adCat === 'dokter'): ?>
+                                            <?php elseif (!$isAdminJalur && !$isAdminMedis && $adCat === 'dokter'): ?>
                                                 <span class="badge bg-info-subtle text-info ms-1" style="font-size: 0.68rem;">Setor Dokter</span>
                                             <?php endif; ?>
                                         </td>
@@ -1673,16 +1913,16 @@ if ($canValidate || $isAdminJalur) {
                                         <td class="text-end pe-3 fw-bold text-dark">Rp <?= number_format((float)$ad['subtotal'], 0, ',', '.') ?></td>
                                     </tr>
                                     <?php endforeach; ?>
-                                    <?php if ($isAdminJalur && $shownModalItems === 0): ?>
+                                    <?php if (($isAdminJalur || $isAdminMedis) && $shownModalItems === 0): ?>
                                     <tr>
-                                        <td colspan="4" class="text-center text-muted py-2">Tidak ada item PBPJWA pada transaksi ini.</td>
+                                        <td colspan="4" class="text-center text-muted py-2">Tidak ada item <?= $isAdminMedis ? 'Pemeriksaan Kesehatan' : 'PBPJWA' ?> pada transaksi ini.</td>
                                     </tr>
                                     <?php endif; ?>
                                 </tbody>
                                 <tfoot class="table-light">
                                     <tr>
-                                        <td colspan="3" class="text-end fw-bold"><?= $isAdminJalur ? 'TOTAL DANA PBPJWA' : 'TOTAL TAGIHAN PEMBAYARAN' ?></td>
-                                        <td class="text-end pe-3 fw-bold text-success fs-6">Rp <?= number_format((float)($isAdminJalur ? $b['pbpjwa_subtotal'] : $b['total_pembayaran']), 0, ',', '.') ?></td>
+                                        <td colspan="3" class="text-end fw-bold"><?= $isAdminJalur ? 'TOTAL DANA PBPJWA' : ($isAdminMedis ? 'TOTAL DANA PEMERIKSAAN KESEHATAN' : 'TOTAL TAGIHAN PEMBAYARAN') ?></td>
+                                        <td class="text-end pe-3 fw-bold text-success fs-6">Rp <?= number_format((float)($isAdminJalur ? $b['pbpjwa_subtotal'] : ($isAdminMedis ? $b['dokter_subtotal'] : $b['total_pembayaran'])), 0, ',', '.') ?></td>
                                     </tr>
                                 </tfoot>
                             </table>
@@ -1940,6 +2180,89 @@ if ($canValidate || $isAdminJalur) {
     <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
     <div id="hiddenInputsSetor"></div>
 </form>
+<?php endif; ?>
+
+<?php if($canDeleteExpired): ?>
+<!-- Modal Pop-up Hapus Massal Data Expired -->
+<div class="modal fade" id="modalHapusExpired" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-xl">
+        <form method="POST" action="bookings.php" id="formBulkDeleteExpired" class="modal-content border-0 shadow-lg">
+            <input type="hidden" name="bulk_delete_expired" value="1">
+            <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
+
+            <div class="modal-header bg-danger text-white">
+                <div>
+                    <h5 class="modal-title fw-bold mb-0"><i class="fas fa-trash-alt me-2"></i> Hapus Massal Data Expired</h5>
+                    <small class="opacity-75">Hanya data berstatus <strong>Expired</strong> yang tampil dan bisa dihapus. Data <strong>Paid</strong> &amp; <strong>Pending</strong> 100% aman.</small>
+                </div>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+
+            <div class="modal-body bg-light">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 bg-white p-3 rounded border shadow-sm">
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <?php if(!$isAdminJalur || count($myJalurIds) > 1): ?>
+                        <label class="small fw-bold text-secondary mb-0">Filter Jalur:</label>
+                        <select id="modalExpJalurSelect" class="form-select form-select-sm border-danger" style="min-width: 210px;" onchange="loadExpiredBookings()">
+                            <option value="0"><?= $isAdminJalur ? 'Semua Jalur Anda' : 'Semua Jalur Wisata' ?></option>
+                            <?php foreach($jalurOptions as $opt): ?>
+                                <option value="<?= $opt['id'] ?>" <?= ($filter_jalur == $opt['id']) ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($opt['nama_jalur']) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <?php endif; ?>
+                        <span class="badge bg-danger rounded-pill px-3 py-2" id="modalExpAvailBadge">0 Data Expired</span>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-xs btn-outline-danger py-1 px-2 small" onclick="toggleAllExpired(true)">Pilih Semua</button>
+                        <button type="button" class="btn btn-xs btn-outline-secondary py-1 px-2 small" onclick="toggleAllExpired(false)">Batal Semua</button>
+                    </div>
+                </div>
+
+                <div class="card border-0 shadow-sm">
+                    <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
+                        <table class="table table-sm table-hover table-striped align-middle mb-0 small">
+                            <thead class="table-dark sticky-top">
+                                <tr>
+                                    <th class="text-center" style="width: 42px;">
+                                        <input type="checkbox" class="form-check-input" id="modalExpCheckAll" checked title="Pilih / Batal Semua">
+                                    </th>
+                                    <th>Kode Booking</th>
+                                    <th>Jalur Pendakian</th>
+                                    <th>Ketua &amp; Peserta</th>
+                                    <th class="text-center">Tgl Daftar</th>
+                                    <th class="text-center">Tgl Naik</th>
+                                    <th class="text-end pe-3">Tagihan (Rp)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="modalExpTableBody">
+                                <tr><td colspan="7" class="text-center py-4 text-muted">Memuat data booking Expired...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="alert alert-danger border-0 shadow-sm d-flex flex-wrap justify-content-between align-items-center mt-3 mb-0 py-2 px-3">
+                    <div class="small">
+                        <i class="fas fa-exclamation-triangle me-1"></i>
+                        <strong>Perhatian:</strong> Penghapusan bersifat permanen (termasuk data peserta &amp; add-ons pada booking Expired terpilih).
+                    </div>
+                    <div class="fw-bold">
+                        Terpilih: <span id="modalExpSelectedCount" class="fs-5">0</span> Data Expired
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal-footer bg-white d-flex justify-content-between">
+                <button type="button" class="btn btn-secondary rounded-pill px-4" data-bs-dismiss="modal">Tutup</button>
+                <button type="button" class="btn btn-danger fw-bold rounded-pill px-4" id="btnSubmitBulkDeleteExp" onclick="submitBulkDeleteExpired()" disabled>
+                    <i class="fas fa-trash-alt me-1"></i> Hapus Permanen (0 Data)
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
 <?php endif; ?>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
@@ -2350,6 +2673,126 @@ if ($canValidate || $isAdminJalur) {
         openSetorModal(<?= json_encode($_GET['open_setor']) ?>, <?= (int)$filter_jalur ?>);
     });
     <?php endif; ?>
+    <?php endif; ?>
+
+    <?php if($canDeleteExpired): ?>
+    // --- POP-UP HAPUS MASSAL DATA EXPIRED ---
+    var modalHapusExpiredInstance = null;
+
+    function escExpHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, function(m) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m];
+        });
+    }
+
+    function fmtExpRp(angka) {
+        return 'Rp ' + Math.round(angka || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    }
+
+    function openBulkDeleteExpiredModal() {
+        var modalEl = document.getElementById('modalHapusExpired');
+        if (!modalHapusExpiredInstance) {
+            modalHapusExpiredInstance = new bootstrap.Modal(modalEl);
+        }
+        modalHapusExpiredInstance.show();
+        loadExpiredBookings();
+    }
+
+    function loadExpiredBookings() {
+        var tbody = document.getElementById('modalExpTableBody');
+        var btn = document.getElementById('btnSubmitBulkDeleteExp');
+        btn.disabled = true;
+        tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-1"></i> Memuat data Expired...</td></tr>';
+
+        var selJalur = document.getElementById('modalExpJalurSelect');
+        var jalurId = selJalur ? (selJalur.value || '0') : '0';
+
+        fetch('bookings.php?ajax_expired_list=1&jalur_id=' + encodeURIComponent(jalurId))
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                if (data.status !== 'success') {
+                    tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-danger">' + escExpHtml(data.message || 'Gagal memuat data.') + '</td></tr>';
+                    updateExpiredSummary();
+                    return;
+                }
+                var items = data.items || [];
+                document.getElementById('modalExpAvailBadge').textContent = items.length + ' Data Expired';
+
+                if (items.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-success fw-bold"><i class="fas fa-check-circle me-1"></i> Tidak ada data booking Expired!</td></tr>';
+                    document.getElementById('modalExpCheckAll').checked = false;
+                } else {
+                    var html = '';
+                    items.forEach(function(it) {
+                        html += '<tr>'
+                            + '<td class="text-center">'
+                            + '<input type="checkbox" class="form-check-input modal-exp-cb" name="expired_ids[]" value="' + it.id + '" checked onchange="updateExpiredSummary()">'
+                            + '</td>'
+                            + '<td><strong class="text-danger">' + escExpHtml(it.kode_booking) + '</strong></td>'
+                            + '<td>' + escExpHtml(it.nama_jalur) + '</td>'
+                            + '<td><strong>' + escExpHtml(it.nama_ketua) + '</strong><br><small class="text-muted">' + it.jumlah_peserta + ' Orang</small></td>'
+                            + '<td class="text-center">' + escExpHtml(it.created_at) + '</td>'
+                            + '<td class="text-center">' + escExpHtml(it.tanggal_masuk) + '</td>'
+                            + '<td class="text-end pe-3">' + fmtExpRp(it.total_pembayaran) + '</td>'
+                            + '</tr>';
+                    });
+                    tbody.innerHTML = html;
+                    document.getElementById('modalExpCheckAll').checked = true;
+                }
+                updateExpiredSummary();
+            })
+            .catch(function() {
+                tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-danger">Koneksi gagal saat memuat data Expired.</td></tr>';
+                updateExpiredSummary();
+            });
+    }
+
+    function toggleAllExpired(state) {
+        var cbs = document.querySelectorAll('.modal-exp-cb');
+        cbs.forEach(function(cb) { cb.checked = state; });
+        document.getElementById('modalExpCheckAll').checked = (state && cbs.length > 0);
+        updateExpiredSummary();
+    }
+
+    function updateExpiredSummary() {
+        var allCbs = document.querySelectorAll('.modal-exp-cb');
+        var checkedCbs = document.querySelectorAll('.modal-exp-cb:checked');
+        document.getElementById('modalExpSelectedCount').textContent = checkedCbs.length;
+        var chkAll = document.getElementById('modalExpCheckAll');
+        if (chkAll) chkAll.checked = (allCbs.length > 0 && checkedCbs.length === allCbs.length);
+        var btn = document.getElementById('btnSubmitBulkDeleteExp');
+        btn.disabled = (checkedCbs.length === 0);
+        btn.innerHTML = '<i class="fas fa-trash-alt me-1"></i> Hapus Permanen (' + checkedCbs.length + ' Data)';
+    }
+
+    function submitBulkDeleteExpired() {
+        var checkedCbs = document.querySelectorAll('.modal-exp-cb:checked');
+        if (checkedCbs.length === 0) {
+            Swal.fire('Perhatian', 'Pilih minimal satu data Expired untuk dihapus.', 'warning');
+            return;
+        }
+        Swal.fire({
+            icon: 'warning',
+            title: 'Hapus ' + checkedCbs.length + ' Data Expired?',
+            html: '<div class="text-start small">'
+                + '<p class="mb-2">Anda akan menghapus permanen <strong>' + checkedCbs.length + ' transaksi berstatus Expired</strong> beserta data peserta terkait.</p>'
+                + '<p class="mb-0 text-success"><i class="fas fa-shield-alt me-1"></i> Data berstatus <strong>Paid</strong> dan <strong>Pending</strong> tidak akan terpengaruh.</p>'
+                + '</div>',
+            showCancelButton: true,
+            confirmButtonColor: '#dc3545',
+            confirmButtonText: 'Ya, Hapus Permanen!',
+            cancelButtonText: 'Batal'
+        }).then(function(result) {
+            if (result.isConfirmed) {
+                document.getElementById('btnSubmitBulkDeleteExp').disabled = true;
+                document.getElementById('formBulkDeleteExpired').submit();
+            }
+        });
+    }
+
+    document.getElementById('modalExpCheckAll')?.addEventListener('change', function() {
+        toggleAllExpired(this.checked);
+    });
     <?php endif; ?>
 </script>
 </body>

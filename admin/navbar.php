@@ -3,6 +3,7 @@ if (!isset($_SESSION['role'])) {
     return;
 }
 $canValidate = ($_SESSION['role'] === 'Super Admin' || $_SESSION['role'] === 'Bendahara');
+$isAdminMedis = ($_SESSION['role'] === 'Admin Medis');
 ?>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
@@ -143,11 +144,13 @@ $canValidate = ($_SESSION['role'] === 'Super Admin' || $_SESSION['role'] === 'Be
                 <i class="fas fa-tachometer-alt"></i> Dashboard
             </a>
         </li>
+        <?php if(!$isAdminMedis): ?>
         <li class="nav-item">
             <a class="nav-link <?= basename($_SERVER['PHP_SELF']) == 'scanner.php' ? 'active' : '' ?>" href="scanner.php">
                 <i class="fas fa-qrcode"></i> Scanner Tiket
             </a>
         </li>
+        <?php endif; ?>
         <li class="nav-item">
             <a class="nav-link <?= basename($_SERVER['PHP_SELF']) == 'kuota.php' ? 'active' : '' ?>" href="kuota.php">
                 <i class="fas fa-calendar-check"></i> Pantau Kuota
@@ -173,6 +176,17 @@ $canValidate = ($_SESSION['role'] === 'Super Admin' || $_SESSION['role'] === 'Be
         <li class="nav-item">
             <a class="nav-link <?= basename($_SERVER['PHP_SELF']) == 'libur.php' ? 'active' : '' ?>" href="libur.php">
                 <i class="fas fa-calendar-alt"></i> Kalender Libur
+            </a>
+        </li>
+        <?php elseif($isAdminMedis): ?>
+        <li class="nav-item">
+            <a class="nav-link <?= basename($_SERVER['PHP_SELF']) == 'bookings.php' ? 'active' : '' ?>" href="bookings.php">
+                <i class="fas fa-stethoscope"></i> Data Kesehatan
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link <?= basename($_SERVER['PHP_SELF']) == 'monitoring.php' ? 'active' : '' ?>" href="monitoring.php">
+                <i class="fas fa-chart-line"></i> Monitoring
             </a>
         </li>
         <?php else: ?>

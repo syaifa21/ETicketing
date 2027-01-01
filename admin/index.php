@@ -7,15 +7,17 @@ if (!isset($_SESSION['role'])) {
     exit;
 }
 
-// RBAC - Filter Jalur Otomatis untuk Pengelola (Admin Jalur)
+// RBAC - Filter Jalur Otomatis untuk Pengelola (Admin Jalur & Admin Medis bila di-assign jalur)
 $isAdminJalur = ($_SESSION['role'] === 'Admin Jalur');
-$myJalurIds = $isAdminJalur ? getAdminJalurIds() : [];
+$isAdminMedis = ($_SESSION['role'] === 'Admin Medis');
+$myJalurIds = ($isAdminJalur || $isAdminMedis) ? getAdminJalurIds() : [];
+$isScopedJalur = $isAdminJalur || ($isAdminMedis && !empty($myJalurIds));
 $jalurOptions = $conn->query("SELECT id, nama_jalur FROM jalur_wisata ORDER BY nama_jalur ASC")->fetchAll();
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     $jalurOptions = array_values(array_filter($jalurOptions, fn($j) => in_array((int)$j['id'], $myJalurIds, true)));
 }
 
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     if (count($myJalurIds) === 1) {
         $filter_jalur = $myJalurIds[0];
         $activeJalurIds = $myJalurIds;
@@ -30,7 +32,7 @@ if ($isAdminJalur) {
         }
     }
 } else {
-    // Super Admin & Bendahara bebas memfilter
+    // Super Admin, Bendahara, dan Admin Medis (akses semua jalur) bebas memfilter
     $filter_jalur = isset($_GET['jalur_id']) && $_GET['jalur_id'] !== '' ? (int)$_GET['jalur_id'] : '';
     $activeJalurIds = $filter_jalur ? [$filter_jalur] : [];
 }
@@ -265,11 +267,11 @@ $monthlyDataJson = json_encode(array_values($monthlyData));
     <div class="d-flex justify-content-between align-items-center mb-4">
         <h3 class="mb-0 fw-bold text-success"><i class="fas fa-chart-pie me-2"></i> Dashboard Overview</h3>
         <!-- Filter Form -->
-        <?php if(!$isAdminJalur || count($myJalurIds) > 1): ?>
+        <?php if(!$isScopedJalur || count($myJalurIds) > 1): ?>
         <form method="GET" class="d-flex align-items-center bg-white p-2 rounded shadow-sm border">
             <label class="me-2 small fw-bold text-secondary"><i class="fas fa-filter"></i> Filter Jalur:</label>
             <select name="jalur_id" class="form-select form-select-sm border-0 bg-light me-2" style="width: 220px; font-weight: 500;" onchange="this.form.submit()">
-                <option value=""><?= $isAdminJalur ? '-- Semua Jalur Anda --' : '-- Semua Jalur Wisata --' ?></option>
+                <option value=""><?= $isScopedJalur ? '-- Semua Jalur Anda --' : '-- Semua Jalur Wisata --' ?></option>
                 <?php foreach($jalurOptions as $opt): ?>
                     <option value="<?= $opt['id'] ?>" <?= ($filter_jalur == $opt['id']) ? 'selected' : '' ?>>
                         <?= htmlspecialchars($opt['nama_jalur']) ?>
@@ -308,8 +310,8 @@ $monthlyDataJson = json_encode(array_values($monthlyData));
                 <div class="card-body position-relative z-1">
                     <div class="row no-gutters align-items-center">
                         <div class="col mr-2">
-                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75"><?= $isAdminJalur ? 'Total Dana PBPJWA' : 'Total Pendapatan' ?></div>
-                            <div class="h4 mb-0 font-weight-bold">Rp <?= number_format($isAdminJalur ? $pbpjwaTotal : $totalPendapatan, 0, ',', '.') ?></div>
+                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75"><?= $isAdminJalur ? 'Total Dana PBPJWA' : ($isAdminMedis ? 'Total Dana Pemeriksaan Kesehatan' : 'Total Pendapatan') ?></div>
+                            <div class="h4 mb-0 font-weight-bold">Rp <?= number_format($isAdminJalur ? $pbpjwaTotal : ($isAdminMedis ? $dokterTotal : $totalPendapatan), 0, ',', '.') ?></div>
                         </div>
                         <div class="col-auto"><i class="fas fa-wallet fa-3x opacity-25"></i></div>
                     </div>
@@ -390,6 +392,51 @@ $monthlyDataJson = json_encode(array_values($monthlyData));
                             <div class="h3 mb-1 font-weight-bold">Rp <?= number_format($pbpjwaBelum, 0, ',', '.') ?></div>
                             <div class="small opacity-75">
                                 <i class="fas fa-clock me-1"></i> <?= number_format($countPbpjwaBelum, 0, ',', '.') ?> Transaksi menunggu transfer dari Bendahara
+                            </div>
+                        </div>
+                        <div class="col-auto"><i class="fas fa-hourglass-end fa-3x opacity-25"></i></div>
+                    </div>
+                </div>
+                <div style="position: absolute; right: -20px; bottom: -20px; font-size: 110px; opacity: 0.08; z-index: 0;"><i class="fas fa-clock"></i></div>
+            </div>
+        </div>
+    </div>
+    <?php elseif ($isAdminMedis): ?>
+    <!-- Khusus Admin Medis: Hanya Data Setoran Pemeriksaan Kesehatan dari Bendahara -->
+    <h4 class="mb-3 fw-bold text-secondary mt-2">
+        <i class="fas fa-user-md text-primary me-2"></i> Status Setoran Dana Pemeriksaan Kesehatan dari Bendahara
+    </h4>
+    <div class="row">
+        <div class="col-md-6 mb-4">
+            <div class="card border-0 h-100 py-3 text-white overflow-hidden" style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); position: relative;">
+                <div class="card-body position-relative z-1">
+                    <div class="row no-gutters align-items-center">
+                        <div class="col mr-2">
+                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75">Kesehatan Sudah Disetor Bendahara</div>
+                            <div class="h3 mb-1 font-weight-bold">Rp <?= number_format($dokterSetor, 0, ',', '.') ?></div>
+                            <div class="small opacity-75">
+                                <i class="fas fa-check-circle me-1"></i> <?= number_format($countDokterSetor, 0, ',', '.') ?> Transaksi
+                                <?php if (!empty($lastSetorDokter)): ?>
+                                    &bull; Terakhir setor: <?= date('d M Y H:i', strtotime($lastSetorDokter)) ?>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                        <div class="col-auto"><i class="fas fa-stethoscope fa-3x opacity-25"></i></div>
+                    </div>
+                </div>
+                <div style="position: absolute; right: -20px; bottom: -20px; font-size: 110px; opacity: 0.08; z-index: 0;"><i class="fas fa-user-md"></i></div>
+            </div>
+        </div>
+
+        <div class="col-md-6 mb-4">
+            <div class="card border-0 h-100 py-3 text-white overflow-hidden" style="background: linear-gradient(135deg, #d97706 0%, #b45309 100%); position: relative;">
+                <div class="card-body position-relative z-1">
+                    <div class="row no-gutters align-items-center">
+                        <div class="col mr-2">
+                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75">Kesehatan Belum Disetor Bendahara</div>
+                            <div class="h3 mb-1 font-weight-bold">Rp <?= number_format($dokterBelum, 0, ',', '.') ?></div>
+                            <div class="small opacity-75">
+                                <i class="fas fa-clock me-1"></i> <?= number_format($countDokterBelum, 0, ',', '.') ?> Transaksi menunggu transfer dari Bendahara
                             </div>
                         </div>
                         <div class="col-auto"><i class="fas fa-hourglass-end fa-3x opacity-25"></i></div>

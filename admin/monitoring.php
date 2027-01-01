@@ -8,16 +8,18 @@ if (!isset($_SESSION['role'])) {
 }
 
 $isAdminJalur = ($_SESSION['role'] === 'Admin Jalur');
-$myJalurIds = $isAdminJalur ? getAdminJalurIds() : [];
+$isAdminMedis = ($_SESSION['role'] === 'Admin Medis');
+$myJalurIds = ($isAdminJalur || $isAdminMedis) ? getAdminJalurIds() : [];
+$isScopedJalur = $isAdminJalur || ($isAdminMedis && !empty($myJalurIds));
 
 // Ambil daftar jalur untuk filter
 $jalurOptions = $conn->query("SELECT id, nama_jalur FROM jalur_wisata ORDER BY nama_jalur ASC")->fetchAll();
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     $jalurOptions = array_values(array_filter($jalurOptions, fn($j) => in_array((int)$j['id'], $myJalurIds, true)));
 }
 
 // Filter
-if ($isAdminJalur) {
+if ($isScopedJalur) {
     if (count($myJalurIds) === 1) {
         $filter_jalur = $myJalurIds[0];
     } else {
@@ -36,7 +38,7 @@ $params = [$start_date, $end_date];
 if (!empty($filter_jalur)) {
     $whereClause .= " AND b.jalur_id = ?";
     $params[] = $filter_jalur;
-} elseif ($isAdminJalur) {
+} elseif ($isScopedJalur) {
     if (!empty($myJalurIds)) {
         $inJalur = implode(',', array_fill(0, count($myJalurIds), '?'));
         $whereClause .= " AND b.jalur_id IN ($inJalur)";
@@ -91,11 +93,11 @@ $monitoringData = $stmt->fetchAll();
         
         <!-- Filter Form -->
         <form method="GET" class="d-flex flex-wrap align-items-end bg-white border p-3 rounded shadow-sm gap-2">
-            <?php if(!$isAdminJalur || count($myJalurIds) > 1): ?>
+            <?php if(!$isScopedJalur || count($myJalurIds) > 1): ?>
             <div>
                 <label class="small fw-bold text-secondary mb-1">Filter Jalur:</label>
                 <select name="jalur_id" class="form-select form-select-sm border-secondary" style="min-width: 180px;">
-                    <option value=""><?= $isAdminJalur ? 'Semua Jalur Anda' : 'Semua Jalur Wisata' ?></option>
+                    <option value=""><?= $isScopedJalur ? 'Semua Jalur Anda' : 'Semua Jalur Wisata' ?></option>
                     <?php foreach($jalurOptions as $opt): ?>
                         <option value="<?= $opt['id'] ?>" <?= ($filter_jalur == $opt['id']) ? 'selected' : '' ?>>
                             <?= htmlspecialchars($opt['nama_jalur']) ?>

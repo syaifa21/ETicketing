@@ -84,10 +84,12 @@ foreach($rekapData as $r) {
 $totalSemuaPengunjung = $rekapArr['Weekday']['pengunjung'] + $rekapArr['Weekend/Libur']['pengunjung'];
 $totalSemuaPendapatan = $rekapArr['Weekday']['pendapatan'] + $rekapArr['Weekend/Libur']['pendapatan'];
 
-// 2. Query Rekap Berdasarkan Jenis Tiket & Add-ons
+// 2. Query Rekap Berdasarkan Jenis Tiket & Add-ons (lengkap dengan split Hari Kerja vs Hari Libur)
 $sqlAddons = "
     SELECT 
         ba.nama_tiket,
+        SUM(CASE WHEN DAYOFWEEK(b.tanggal_masuk) IN (1, 7) OR EXISTS(SELECT 1 FROM hari_libur hl WHERE hl.tanggal = b.tanggal_masuk) THEN 0 ELSE ba.qty END) as qty_weekday,
+        SUM(CASE WHEN DAYOFWEEK(b.tanggal_masuk) IN (1, 7) OR EXISTS(SELECT 1 FROM hari_libur hl WHERE hl.tanggal = b.tanggal_masuk) THEN ba.qty ELSE 0 END) as qty_weekend,
         SUM(ba.qty) as total_qty,
         SUM(ba.subtotal) as total_pendapatan
     FROM booking_addons ba
@@ -104,12 +106,20 @@ $totalAddonsPendapatan = array_sum(array_column($rekapAddons, 'total_pendapatan'
 $totalTiketUtama = $totalSemuaPendapatan - $totalAddonsPendapatan;
 
 $rekapJenisTiket = [
-    ['nama' => 'Tiket Masuk (WNI/WNA)', 'qty' => $totalSemuaPengunjung, 'pendapatan' => $totalTiketUtama]
+    [
+        'nama' => 'Tiket Masuk (WNI/WNA)',
+        'qty_weekday' => (int)$rekapArr['Weekday']['pengunjung'],
+        'qty_weekend' => (int)$rekapArr['Weekend/Libur']['pengunjung'],
+        'qty' => (int)$totalSemuaPengunjung,
+        'pendapatan' => $totalTiketUtama
+    ]
 ];
 foreach($rekapAddons as $ra) {
     $rekapJenisTiket[] = [
         'nama' => 'Add-on: ' . $ra['nama_tiket'],
-        'qty' => $ra['total_qty'],
+        'qty_weekday' => (int)$ra['qty_weekday'],
+        'qty_weekend' => (int)$ra['qty_weekend'],
+        'qty' => (int)$ra['total_qty'],
         'pendapatan' => $ra['total_pendapatan']
     ];
 }
@@ -168,18 +178,23 @@ foreach ($details as &$dRow) {
 }
 unset($dRow);
 
-// Laporan Harian: agregasi per Tgl Naik
+// Laporan Harian: agregasi per Tgl Naik (lengkap dengan Tipe Hari: Hari Kerja vs Hari Libur)
 $stmtHarian = $conn->prepare("
-    SELECT t.tgl, COUNT(t.id) AS total_booking,
+    SELECT t.tgl, t.tipe_hari, COUNT(t.id) AS total_booking,
            COALESCE(SUM(t.jml_peserta), 0) AS total_peserta,
            COALESCE(SUM(t.total_pembayaran), 0) AS total
     FROM (
         SELECT b.id, b.tanggal_masuk AS tgl, b.total_pembayaran,
+               CASE 
+                   WHEN DAYOFWEEK(b.tanggal_masuk) IN (1, 7) THEN 'Weekend/Libur'
+                   WHEN EXISTS(SELECT 1 FROM hari_libur hl WHERE hl.tanggal = b.tanggal_masuk) THEN 'Weekend/Libur'
+                   ELSE 'Weekday'
+               END AS tipe_hari,
                (SELECT COUNT(*) FROM peserta p WHERE p.booking_id = b.id) AS jml_peserta
         FROM bookings b
         $whereClause
     ) t
-    GROUP BY t.tgl
+    GROUP BY t.tgl, t.tipe_hari
     ORDER BY t.tgl $urut
 ");
 $stmtHarian->execute($params);
@@ -262,17 +277,18 @@ if ($exportMode === 'excel_harian' || $exportMode === 'excel_rincian') {
     echo '<h3>' . ($isHarian ? 'LAPORAN HARIAN KUNJUNGAN TNGC' : 'RINCIAN LAPORAN HARIAN KUNJUNGAN TNGC') . ' &mdash; PERIODE ' . $e($labelPeriode) . '</h3>';
     echo '<table border="1">';
     if ($isHarian) {
-        echo '<thead><tr><th>No</th><th>Tgl Naik</th><th>Jml Booking</th><th>Jml Peserta</th><th>Tiket Masuk (Rp)</th>';
+        echo '<thead><tr><th>No</th><th>Tgl Naik</th><th>Tipe Hari</th><th>Jml Booking</th><th>Jml Peserta</th><th>Tiket Masuk (Rp)</th>';
         foreach ($kolomTiket as $kt) echo '<th>' . $e($kt) . ' (Rp)</th>';
         echo '<th>Total (Rp)</th></tr></thead><tbody>';
         $no = 1; $gB = 0; $gP = 0; $gTM = 0; $gT = 0; $gK = array_fill_keys($kolomTiket, 0);
         foreach ($harian as $h) {
-            echo '<tr><td class="text-center">' . $no++ . '</td><td class="text-center">' . $e(date('d/m/Y', strtotime($h['tgl']))) . '</td><td class="text-center">' . (int)$h['total_booking'] . '</td><td class="text-center">' . (int)$h['total_peserta'] . '</td><td class="text-currency">' . (float)$h['tiket_masuk'] . '</td>';
+            $lblTipeH = ($h['tipe_hari'] === 'Weekday') ? 'Hari Kerja' : 'Hari Libur';
+            echo '<tr><td class="text-center">' . $no++ . '</td><td class="text-center">' . $e(date('d/m/Y', strtotime($h['tgl']))) . '</td><td class="text-center">' . $e($lblTipeH) . '</td><td class="text-center">' . (int)$h['total_booking'] . '</td><td class="text-center">' . (int)$h['total_peserta'] . '</td><td class="text-currency">' . (float)$h['tiket_masuk'] . '</td>';
             foreach ($kolomTiket as $kt) { $v = $harianAddon[$h['tgl']][$kt] ?? 0; $gK[$kt] += $v; echo '<td class="text-currency">' . $v . '</td>'; }
             echo '<td class="text-currency"><strong>' . (float)$h['total'] . '</strong></td></tr>';
             $gB += $h['total_booking']; $gP += $h['total_peserta']; $gTM += $h['tiket_masuk']; $gT += $h['total'];
         }
-        echo '</tbody><tfoot><tr class="total-row"><td colspan="2" class="text-right">TOTAL KESELURUHAN</td><td class="text-center">' . $gB . '</td><td class="text-center">' . $gP . '</td><td class="text-currency">' . $gTM . '</td>';
+        echo '</tbody><tfoot><tr class="total-row"><td colspan="3" class="text-right">TOTAL KESELURUHAN (Hari Kerja: ' . (int)$rekapArr['Weekday']['pengunjung'] . ' Org | Hari Libur: ' . (int)$rekapArr['Weekend/Libur']['pengunjung'] . ' Org)</td><td class="text-center">' . $gB . '</td><td class="text-center">' . $gP . '</td><td class="text-currency">' . $gTM . '</td>';
         foreach ($kolomTiket as $kt) echo '<td class="text-currency">' . $gK[$kt] . '</td>';
         echo '<td class="text-currency">' . $gT . '</td></tr></tfoot>';
     } else {
@@ -398,8 +414,12 @@ if ($exportMode === 'excel_harian' || $exportMode === 'excel_rincian') {
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
-                            <p class="text-uppercase small fw-bold mb-1 opacity-75">Total Pengunjung (Bulan Ini)</p>
-                            <h2 class="fw-bold mb-0"><?= number_format($totalSemuaPengunjung, 0, ',', '.') ?> <small class="fs-6 fw-normal">Orang</small></h2>
+                            <p class="text-uppercase small fw-bold mb-1 opacity-75">Total Pengunjung (<?= htmlspecialchars($labelPeriode) ?>)</p>
+                            <h2 class="fw-bold mb-2"><?= number_format($totalSemuaPengunjung, 0, ',', '.') ?> <small class="fs-6 fw-normal">Orang</small></h2>
+                            <div class="d-flex flex-wrap gap-2 small">
+                                <span class="badge bg-white text-primary px-2 py-1"><i class="fas fa-briefcase me-1"></i>Hari Kerja: <strong><?= number_format($rekapArr['Weekday']['pengunjung'], 0, ',', '.') ?> Org</strong></span>
+                                <span class="badge bg-warning text-dark px-2 py-1"><i class="fas fa-calendar-day me-1"></i>Hari Libur: <strong><?= number_format($rekapArr['Weekend/Libur']['pengunjung'], 0, ',', '.') ?> Org</strong></span>
+                            </div>
                         </div>
                         <div class="icon-circle bg-white text-primary bg-opacity-25"><i class="fas fa-users text-white"></i></div>
                     </div>
@@ -487,9 +507,11 @@ if ($exportMode === 'excel_harian' || $exportMode === 'excel_rincian') {
                 <div class="card-body">
                     <div class="table-responsive">
                         <table class="table table-bordered align-middle">
-                            <thead class="table-light">
+                                <thead class="table-light">
                                 <tr>
                                     <th>Item Pembayaran</th>
+                                    <th class="text-center">Orang / Qty Hari Kerja</th>
+                                    <th class="text-center">Orang / Qty Hari Libur</th>
                                     <th class="text-center">Total Qty (Orang/Unit)</th>
                                     <th class="text-end">Total Pendapatan</th>
                                 </tr>
@@ -498,12 +520,22 @@ if ($exportMode === 'excel_harian' || $exportMode === 'excel_rincian') {
                                 <?php foreach($rekapJenisTiket as $rt): ?>
                                 <tr>
                                     <td class="fw-bold"><i class="fas fa-check-circle text-muted me-2"></i><?= htmlspecialchars($rt['nama']) ?></td>
-                                    <td class="text-center"><?= $rt['qty'] ?></td>
+                                    <td class="text-center">
+                                        <span class="badge bg-info bg-opacity-10 text-primary border border-info px-2 py-1 fw-bold">
+                                            <?= number_format($rt['qty_weekday'], 0, ',', '.') ?>
+                                        </span>
+                                    </td>
+                                    <td class="text-center">
+                                        <span class="badge bg-danger bg-opacity-10 text-danger border border-danger px-2 py-1 fw-bold">
+                                            <?= number_format($rt['qty_weekend'], 0, ',', '.') ?>
+                                        </span>
+                                    </td>
+                                    <td class="text-center fw-bold"><?= number_format($rt['qty'], 0, ',', '.') ?></td>
                                     <td class="text-end fw-bold text-success">Rp <?= number_format($rt['pendapatan'], 0, ',', '.') ?></td>
                                 </tr>
                                 <?php endforeach; ?>
                                 <?php if(empty($rekapJenisTiket)): ?>
-                                <tr><td colspan="3" class="text-center text-muted">Belum ada data transaksi yang lunas pada periode ini.</td></tr>
+                                <tr><td colspan="5" class="text-center text-muted">Belum ada data transaksi yang lunas pada periode ini.</td></tr>
                                 <?php endif; ?>
                             </tbody>
                         </table>
@@ -527,6 +559,7 @@ if ($exportMode === 'excel_harian' || $exportMode === 'excel_rincian') {
                                 <tr>
                                     <th class="ps-3">No</th>
                                     <th>Tgl Naik</th>
+                                    <th class="text-center">Tipe Hari</th>
                                     <th class="text-center">Jml Booking</th>
                                     <th class="text-center">Jml Peserta</th>
                                     <th class="text-end">Tiket Masuk</th>
@@ -541,6 +574,13 @@ if ($exportMode === 'excel_harian' || $exportMode === 'excel_rincian') {
                                 <tr>
                                     <td class="ps-3"><?= $nh++ ?></td>
                                     <td class="fw-bold"><?= date('d M Y', strtotime($h['tgl'])) ?></td>
+                                    <td class="text-center">
+                                        <?php if($h['tipe_hari'] === 'Weekday'): ?>
+                                            <span class="badge bg-info text-dark">Hari Kerja</span>
+                                        <?php else: ?>
+                                            <span class="badge bg-danger">Hari Libur</span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td class="text-center"><?= (int)$h['total_booking'] ?></td>
                                     <td class="text-center"><?= (int)$h['total_peserta'] ?></td>
                                     <td class="text-end">Rp <?= number_format($h['tiket_masuk'], 0, ',', '.') ?></td>
@@ -551,7 +591,7 @@ if ($exportMode === 'excel_harian' || $exportMode === 'excel_rincian') {
                                 </tr>
                                 <?php endforeach; ?>
                                 <?php if(empty($harian)): ?>
-                                <tr><td colspan="<?= 6 + count($kolomTiket) ?>" class="text-center py-4 text-muted">Belum ada data transaksi yang lunas pada periode ini.</td></tr>
+                                <tr><td colspan="<?= 7 + count($kolomTiket) ?>" class="text-center py-4 text-muted">Belum ada data transaksi yang lunas pada periode ini.</td></tr>
                                 <?php endif; ?>
                             </tbody>
                         </table>
