@@ -1347,7 +1347,7 @@ if ($canValidate || $isAdminJalur || $isAdminMedis) {
                             <?php else: ?>
                             <th class="text-center">Setor PBPJWA</th>
                             <?php endif; ?>
-                            <th class="pe-4">Aksi / Bukti</th>
+                            <th class="pe-4"><?= $canValidate ? 'Aksi / Bukti' : 'Aksi' ?></th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1545,7 +1545,7 @@ if ($canValidate || $isAdminJalur || $isAdminMedis) {
                                 <button type="button" class="btn btn-sm btn-primary text-white rounded-pill px-3 mb-1" data-bs-toggle="modal" data-bs-target="#modalPeserta<?= $b['id'] ?>">
                                     <i class="fas fa-users"></i> Detail
                                 </button>
-                                <?php if($b['bukti_bayar']): ?>
+                                <?php if($canValidate && $b['bukti_bayar']): ?>
                                     <button type="button" class="btn btn-sm btn-info text-white rounded-pill px-3 mb-1" data-bs-toggle="modal" data-bs-target="#modalBukti<?= $b['id'] ?>">
                                         <i class="fas fa-image"></i> Bukti
                                     </button>
@@ -1622,9 +1622,9 @@ if ($canValidate || $isAdminJalur || $isAdminMedis) {
     </div>
 </div>
 
-<!-- Modal Pop-up Lihat Bukti Dipindah ke Bawah Luar Tabel -->
+<!-- Modal Pop-up Lihat Bukti Dipindah ke Bawah Luar Tabel (Khusus Super Admin & Bendahara) -->
 <?php foreach($bookings as $b): ?>
-<?php if($b['bukti_bayar']): ?>
+<?php if($canValidate && $b['bukti_bayar']): ?>
 <div class="modal fade" id="modalBukti<?= $b['id'] ?>" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered modal-lg">
         <div class="modal-content border-0 shadow">
@@ -1839,6 +1839,7 @@ if ($canValidate || $isAdminJalur || $isAdminMedis) {
                                         </td>
                                     </tr>
                                     <?php endif; ?>
+                                    <?php if ($canValidate): ?>
                                     <tr>
                                         <td class="text-muted">Bukti Pembayaran</td>
                                         <td>:
@@ -1851,6 +1852,7 @@ if ($canValidate || $isAdminJalur || $isAdminMedis) {
                                             <?php endif; ?>
                                         </td>
                                     </tr>
+                                    <?php endif; ?>
                                     <?php if (!empty($b['alasan_penolakan'])): ?>
                                     <tr>
                                         <td class="text-muted">Alasan Ditolak</td>

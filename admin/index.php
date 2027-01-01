@@ -229,6 +229,73 @@ foreach ($addonSetorRows as $ar) {
 }
 // --------------------------------------------------------------------
 
+// --- RINGKASAN PER JALUR (JUMLAH PENDAKI & JUMLAH UANG, SEMUA JALUR TERLIHAT SEKALIGUS) ---
+$perJalurScopeWhere = "";
+$perJalurParams = [];
+if ($isScopedJalur) {
+    if (!empty($myJalurIds)) {
+        $inPj = implode(',', array_fill(0, count($myJalurIds), '?'));
+        $perJalurScopeWhere = "WHERE j.id IN ($inPj)";
+        $perJalurParams = $myJalurIds;
+    } else {
+        $perJalurScopeWhere = "WHERE 1=0";
+    }
+}
+
+if ($isAdminJalur) {
+    $uAggSubquery = "
+        SELECT b.jalur_id, COALESCE(SUM(ba.subtotal), 0) AS total_uang
+        FROM bookings b
+        JOIN booking_addons ba ON ba.booking_id = b.id
+        WHERE b.status_pembayaran = 'Paid'
+          AND LOWER(ba.nama_tiket) LIKE '%pbpjwa%'
+        GROUP BY b.jalur_id
+    ";
+    $labelUangPerJalur = 'Dana PBPJWA';
+} elseif ($isAdminMedis) {
+    $uAggSubquery = "
+        SELECT b.jalur_id, COALESCE(SUM(ba.subtotal), 0) AS total_uang
+        FROM bookings b
+        JOIN booking_addons ba ON ba.booking_id = b.id
+        WHERE b.status_pembayaran = 'Paid'
+          AND (LOWER(ba.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba.nama_tiket) LIKE '%dokter%' OR LOWER(ba.nama_tiket) LIKE '%medis%' OR LOWER(ba.nama_tiket) LIKE '%sehat%')
+        GROUP BY b.jalur_id
+    ";
+    $labelUangPerJalur = 'Dana Kesehatan';
+} else {
+    $uAggSubquery = "
+        SELECT b.jalur_id, COALESCE(SUM(b.total_pembayaran), 0) AS total_uang
+        FROM bookings b
+        WHERE b.status_pembayaran = 'Paid'
+        GROUP BY b.jalur_id
+    ";
+    $labelUangPerJalur = 'Jumlah Uang';
+}
+
+$sqlPerJalur = "
+    SELECT j.id, j.nama_jalur, j.status,
+           COALESCE(p_agg.total_pendaki, 0) AS total_pendaki,
+           COALESCE(u_agg.total_uang, 0) AS total_uang
+    FROM jalur_wisata j
+    LEFT JOIN (
+        SELECT b.jalur_id, COUNT(p.id) AS total_pendaki
+        FROM bookings b
+        JOIN peserta p ON p.booking_id = b.id
+        WHERE b.status_pembayaran = 'Paid'
+        GROUP BY b.jalur_id
+    ) p_agg ON p_agg.jalur_id = j.id
+    LEFT JOIN (
+        $uAggSubquery
+    ) u_agg ON u_agg.jalur_id = j.id
+    $perJalurScopeWhere
+    ORDER BY j.nama_jalur ASC
+";
+$stmtPerJalur = $conn->prepare($sqlPerJalur);
+$stmtPerJalur->execute($perJalurParams);
+$ringkasanPerJalur = $stmtPerJalur->fetchAll(PDO::FETCH_ASSOC);
+$stmtPerJalur->closeCursor();
+// -----------------------------------------------------------------------------------------
+
 // --- DATA UNTUK GRAFIK CHART.JS (PENGUNJUNG BULANAN TAHUN INI) ---
 $currentYear = date('Y');
 $chartDataQuery = "SELECT MONTH(tanggal_masuk) as bulan, SUM(1) as total 
@@ -355,6 +422,57 @@ $monthlyDataJson = json_encode(array_values($monthlyData));
             </div>
         </div>
     </div>
+
+    <?php if (count($ringkasanPerJalur) > 1): ?>
+    <!-- Ringkasan Per Jalur (Semua Jalur Terlihat Sekaligus: Pendaki & Uang) -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 mt-1 gap-2">
+        <h5 class="mb-0 fw-bold text-secondary">
+            <i class="fas fa-route text-success me-2"></i> Ringkasan Per Jalur (Pendaki &amp; <?= htmlspecialchars($labelUangPerJalur) ?>)
+        </h5>
+        <?php if (!empty($filter_jalur)): ?>
+            <a href="index.php" class="btn btn-sm btn-outline-secondary rounded-pill px-3">
+                <i class="fas fa-undo me-1"></i> Tampilkan Semua Jalur
+            </a>
+        <?php endif; ?>
+    </div>
+    <div class="row g-3 mb-4">
+        <?php foreach ($ringkasanPerJalur as $rpj):
+            $isActiveCard = (!empty($filter_jalur) && (int)$filter_jalur === (int)$rpj['id']);
+            $targetHref = $isActiveCard ? 'index.php' : ('index.php?jalur_id=' . (int)$rpj['id']);
+        ?>
+        <div class="col-xl-3 col-lg-4 col-md-6">
+            <a href="<?= $targetHref ?>" class="text-decoration-none">
+                <div class="card border-0 shadow-sm h-100 bg-white <?= $isActiveCard ? 'border border-2 border-success' : '' ?>" style="border-top: 4px solid <?= $isActiveCard ? '#059669' : '#10b981' ?> !important; transition: transform 0.15s;">
+                    <div class="card-body py-3 px-3">
+                        <div class="d-flex justify-content-between align-items-start mb-2">
+                            <div class="fw-bold text-dark small lh-sm pe-2">
+                                <i class="fas fa-map-marker-alt text-success me-1"></i><?= htmlspecialchars($rpj['nama_jalur']) ?>
+                            </div>
+                            <?php if ($isActiveCard): ?>
+                                <span class="badge bg-success" style="font-size: 0.65rem;">Aktif</span>
+                            <?php endif; ?>
+                        </div>
+                        <div class="d-flex justify-content-between align-items-center border-top pt-2 mt-1">
+                            <div>
+                                <div class="text-muted" style="font-size: 0.72rem;">Pendaki</div>
+                                <div class="fw-bold text-primary fs-6">
+                                    <i class="fas fa-users me-1"></i><?= number_format((int)$rpj['total_pendaki'], 0, ',', '.') ?> <small class="fw-normal text-muted">Org</small>
+                                </div>
+                            </div>
+                            <div class="text-end">
+                                <div class="text-muted" style="font-size: 0.72rem;"><?= htmlspecialchars($labelUangPerJalur) ?></div>
+                                <div class="fw-bold text-success fs-6">
+                                    Rp <?= number_format((float)$rpj['total_uang'], 0, ',', '.') ?>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </a>
+        </div>
+        <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
 
     <?php if ($isAdminJalur): ?>
     <!-- Khusus Admin Jalur: Hanya Data Setoran PBPJWA dari Bendahara -->
