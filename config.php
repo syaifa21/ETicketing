@@ -158,6 +158,15 @@ try {
         $conn->exec("ALTER TABLE bookings ADD COLUMN tanggal_setor DATETIME DEFAULT NULL AFTER sudah_setor");
     } catch(PDOException $e) {}
 
+    // Auto-migration: Tambah kolom setor Cek Kesehatan ke Dokter
+    try {
+        $conn->exec("ALTER TABLE bookings ADD COLUMN sudah_setor_dokter TINYINT(1) NOT NULL DEFAULT 0 AFTER tanggal_setor");
+    } catch(PDOException $e) {}
+
+    try {
+        $conn->exec("ALTER TABLE bookings ADD COLUMN tanggal_setor_dokter DATETIME DEFAULT NULL AFTER sudah_setor_dokter");
+    } catch(PDOException $e) {}
+
     // Auto-migration: Tambah kolom expired_at untuk fitur perpanjang batas waktu pembayaran
     try {
         $conn->exec("ALTER TABLE bookings ADD COLUMN expired_at DATETIME DEFAULT NULL AFTER tanggal_setor");
@@ -182,6 +191,11 @@ try {
     // Auto-migration: Tambah kolom durasi_hari pada jalur_wisata (default terkunci 2 hari)
     try {
         $conn->exec("ALTER TABLE jalur_wisata ADD COLUMN durasi_hari INT NOT NULL DEFAULT 2 AFTER min_pengunjung");
+    } catch(PDOException $e) {}
+
+    // Auto-migration: Tambah kolom min_hari_booking pada jalur_wisata (batas H-berapa sebelum naik, default H-1; 0 = bisa Hari H)
+    try {
+        $conn->exec("ALTER TABLE jalur_wisata ADD COLUMN min_hari_booking INT NOT NULL DEFAULT 1 AFTER durasi_hari");
     } catch(PDOException $e) {}
     
     // Insert default setting if empty
@@ -275,6 +289,23 @@ function formatWaNumber($no) {
         $digits = '62' . $digits;
     }
     return $digits;
+}
+
+/**
+ * Deteksi kategori item add-on untuk keperluan splitting setoran:
+ * - 'pbpjwa'  : disetor Bendahara ke Admin Jalur
+ * - 'dokter'  : Cek Kesehatan, disetor Bendahara ke Dokter
+ * - 'lainnya' : PNBP / Asuransi / Lainnya
+ */
+function getItemSetorCategory($namaTiket) {
+    $name = strtolower((string)$namaTiket);
+    if (strpos($name, 'pbpjwa') !== false) {
+        return 'pbpjwa';
+    }
+    if (strpos($name, 'kesehatan') !== false || strpos($name, 'dokter') !== false || strpos($name, 'medis') !== false || strpos($name, 'sehat') !== false) {
+        return 'dokter';
+    }
+    return 'lainnya';
 }
 
 /**

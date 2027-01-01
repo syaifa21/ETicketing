@@ -61,12 +61,13 @@ if (!$setting) {
             border-bottom: 1px solid rgba(255, 255, 255, 0.05);
             padding: 1rem 0;
         }
-        
+
         .navbar-brand {
             font-weight: 700;
             color: white !important;
             transition: all 0.3s ease;
         }
+
         .navbar-brand:hover {
             color: var(--primary) !important;
         }
@@ -77,7 +78,7 @@ if (!$setting) {
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
             padding: 2rem;
             margin-bottom: 1.5rem;
-            border: 1px solid rgba(0,0,0,0.05);
+            border: 1px solid rgba(0, 0, 0, 0.05);
         }
 
         .header-title {
@@ -114,40 +115,40 @@ if (!$setting) {
             font-weight: 600;
             padding: 8px 20px;
         }
-        
+
         .text-success {
             color: var(--primary) !important;
         }
-        
+
         .border-success {
             border-color: var(--primary) !important;
         }
-        
+
         .bg-success {
             background-color: var(--primary) !important;
         }
-        
+
         .btn-success {
             background-color: var(--primary);
             border-color: var(--primary);
         }
-        
+
         .btn-success:hover {
             background-color: var(--primary-dark);
             border-color: var(--primary-dark);
         }
-        
+
         .btn-outline-success {
             color: var(--primary);
             border-color: var(--primary);
         }
-        
+
         .btn-outline-success:hover {
             background-color: var(--primary);
             color: white;
             border-color: var(--primary);
         }
-        
+
         /* Wizard Steps */
         .wizard-progress {
             display: flex;
@@ -155,7 +156,7 @@ if (!$setting) {
             margin-bottom: 30px;
             position: relative;
         }
-        
+
         .wizard-progress::before {
             content: "";
             background-color: #e2e8f0;
@@ -168,7 +169,7 @@ if (!$setting) {
             z-index: 1;
             border-radius: 2px;
         }
-        
+
         .wizard-step-indicator {
             position: relative;
             z-index: 2;
@@ -184,20 +185,20 @@ if (!$setting) {
             color: #94a3b8;
             transition: all 0.3s ease;
         }
-        
+
         .wizard-step-indicator.active {
             border-color: var(--primary);
             background-color: var(--primary);
             color: white;
             box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.2);
         }
-        
+
         .wizard-step-indicator.completed {
             border-color: var(--primary);
             background-color: var(--primary);
             color: white;
         }
-        
+
         .wizard-step-title {
             position: absolute;
             top: 45px;
@@ -208,23 +209,30 @@ if (!$setting) {
             color: #64748b;
             white-space: nowrap;
         }
-        
+
         .wizard-step-indicator.active .wizard-step-title {
             color: var(--primary);
         }
-        
+
         .step-content {
             display: none;
             animation: fadeIn 0.4s ease-in-out;
         }
-        
+
         .step-content.active {
             display: block;
         }
-        
+
         @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
         }
     </style>
 </head>
@@ -262,53 +270,74 @@ if (!$setting) {
                 <div class="col-lg-8">
                     <!-- Wizard Progress Indicator -->
                     <div class="wizard-progress mb-4 px-3">
-                        <div class="wizard-step-indicator active" id="indicator-1">1<span class="wizard-step-title">Jadwal</span></div>
-                        <div class="wizard-step-indicator" id="indicator-2">2<span class="wizard-step-title">Peserta</span></div>
-                        <div class="wizard-step-indicator" id="indicator-3">3<span class="wizard-step-title">Layanan</span></div>
-                        <div class="wizard-step-indicator" id="indicator-4">4<span class="wizard-step-title">Rekap</span></div>
+                        <div class="wizard-step-indicator active" id="indicator-1">1<span
+                                class="wizard-step-title">Jadwal</span></div>
+                        <div class="wizard-step-indicator" id="indicator-2">2<span
+                                class="wizard-step-title">Peserta</span></div>
+                        <div class="wizard-step-indicator" id="indicator-3">3<span
+                                class="wizard-step-title">Layanan</span></div>
+                        <div class="wizard-step-indicator" id="indicator-4">4<span
+                                class="wizard-step-title">Rekap</span></div>
                     </div>
 
                     <!-- STEP 1: JADWAL & JALUR -->
                     <div class="step-content active" id="step-1">
                         <div class="form-card">
-                        <h5 class="mb-4 text-success border-bottom pb-2"><i class="fas fa-route"></i> Pilihan Jalur</h5>
-                        <div class="row">
-                            <div class="col-md-12 mb-3">
-                                <label class="form-label fw-bold">Pilih Jalur Pendakian</label>
-                                <select name="jalur_id" id="jalur_id" class="form-select form-select-lg" required>
-                                    <option value="">-- Pilih Jalur --</option>
-                                    <?php foreach ($jalurList as $j): ?>
-                                        <option value="<?= $j['id'] ?>" data-wni="<?= $j['harga_wni'] ?>"
-                                            data-wna="<?= $j['harga_wna'] ?>"
-                                            data-wni-weekend="<?= $j['harga_wni_weekend'] ?>"
-                                            data-wna-weekend="<?= $j['harga_wna_weekend'] ?>"
-                                            data-min="<?= $j['min_pengunjung'] ?>"
-                                            data-durasi="<?= max(1, (int)($j['durasi_hari'] ?? 2)) ?>">
-                                            <?= htmlspecialchars($j['nama_jalur']) ?>
-                                            (Sisa Kuota: <?= $j['kuota_harian'] ?>) - Min. <?= $j['min_pengunjung'] ?> Org | <?= max(1, (int)($j['durasi_hari'] ?? 2)) ?> Hari
-                                        </option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <?php if (empty($jalurList)): ?>
-                                    <small class="text-danger mt-2 d-block"><i class="fas fa-exclamation-circle"></i> Belum
-                                        ada jalur yang buka. Silakan hubungi admin.</small>
-                                <?php endif; ?>
-                            </div>
-                            <div class="col-md-6 mb-3">
-                                <label class="form-label fw-bold">Tanggal Naik</label>
-                                <input type="date" name="tanggal_masuk" id="tanggal_masuk" class="form-control" required
-                                    min="<?= date('Y-m-d', strtotime('+2 days')) ?>" max="<?= date('Y-m-d', strtotime('+3 months')) ?>">
-                                <div id="kuotaInfo" class="mt-2 text-primary fw-bold small" style="display: none;"></div>
-                            </div>
-                            <div class="col-md-6 mb-3">
-                                <label class="form-label fw-bold">Tanggal Turun <span id="badgeDurasiKunci" class="badge bg-secondary fw-normal ms-1"><i class="fas fa-lock"></i> Terkunci Sesuai Jalur</span></label>
-                                <input type="date" name="tanggal_keluar" id="tanggal_keluar" class="form-control bg-light"
-                                    required readonly tabindex="-1" style="pointer-events: none;"
-                                    min="<?= date('Y-m-d', strtotime('+2 days')) ?>" max="<?= date('Y-m-d', strtotime('+4 months')) ?>">
-                                <small id="infoDurasiKunci" class="text-muted d-block mt-1"><i class="fas fa-info-circle"></i> Tanggal turun otomatis terkunci sesuai durasi jalur yang dipilih.</small>
+                            <h5 class="mb-4 text-success border-bottom pb-2"><i class="fas fa-route"></i> Pilihan Jalur
+                            </h5>
+                            <div class="row">
+                                <div class="col-md-12 mb-3">
+                                    <label class="form-label fw-bold">Pilih Jalur Pendakian</label>
+                                    <select name="jalur_id" id="jalur_id" class="form-select form-select-lg" required>
+                                        <option value="">-- Pilih Jalur --</option>
+                                        <?php foreach ($jalurList as $j):
+                                            $minHariOpt = max(0, (int) ($j['min_hari_booking'] ?? 1));
+                                            $labelMinHariOpt = $minHariOpt === 0 ? 'Bisa Hari H' : 'Maks. H-' . $minHariOpt;
+                                        ?>
+                                            <option value="<?= $j['id'] ?>" data-wni="<?= $j['harga_wni'] ?>"
+                                                data-wna="<?= $j['harga_wna'] ?>"
+                                                data-wni-weekend="<?= $j['harga_wni_weekend'] ?>"
+                                                data-wna-weekend="<?= $j['harga_wna_weekend'] ?>"
+                                                data-min="<?= $j['min_pengunjung'] ?>"
+                                                data-durasi="<?= max(1, (int) ($j['durasi_hari'] ?? 2)) ?>"
+                                                data-min-hari="<?= $minHariOpt ?>">
+                                                <?= htmlspecialchars($j['nama_jalur']) ?>
+                                                (Kuota: <?= $j['kuota_harian'] ?>) - Min. <?= $j['min_pengunjung'] ?>
+                                                Org | <?= max(1, (int) ($j['durasi_hari'] ?? 2)) ?> Hari | <?= $labelMinHariOpt ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <?php if (empty($jalurList)): ?>
+                                        <small class="text-danger mt-2 d-block"><i class="fas fa-exclamation-circle"></i>
+                                            Belum
+                                            ada jalur yang buka. Silakan hubungi admin.</small>
+                                    <?php endif; ?>
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label fw-bold">Tanggal Naik <span id="badgeMinHari"
+                                            class="badge bg-warning text-dark fw-normal ms-1">Sesuai Jalur</span></label>
+                                    <input type="date" name="tanggal_masuk" id="tanggal_masuk" class="form-control"
+                                        required min="<?= date('Y-m-d') ?>"
+                                        max="<?= date('Y-m-d', strtotime('+3 months')) ?>">
+                                    <small id="infoMinHari" class="text-muted d-block mt-1"><i
+                                            class="fas fa-info-circle"></i> Batas maksimal booking (H-berapa) mengikuti aturan jalur yang dipilih.</small>
+                                    <div id="kuotaInfo" class="mt-2 text-primary fw-bold small" style="display: none;">
+                                    </div>
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    <label class="form-label fw-bold">Tanggal Turun <span id="badgeDurasiKunci"
+                                            class="badge bg-secondary fw-normal ms-1"><i class="fas fa-lock"></i>
+                                            Terkunci Sesuai Jalur</span></label>
+                                    <input type="date" name="tanggal_keluar" id="tanggal_keluar"
+                                        class="form-control bg-light" required readonly tabindex="-1"
+                                        style="pointer-events: none;" min="<?= date('Y-m-d') ?>"
+                                        max="<?= date('Y-m-d', strtotime('+4 months')) ?>">
+                                    <small id="infoDurasiKunci" class="text-muted d-block mt-1"><i
+                                            class="fas fa-info-circle"></i> Tanggal turun otomatis terkunci sesuai
+                                        durasi jalur yang dipilih.</small>
+                                </div>
                             </div>
                         </div>
-                    </div>
                     </div>
                     <!-- END STEP 1 -->
 
@@ -317,7 +346,8 @@ if (!$setting) {
                         <div class="form-card">
                             <div class="d-flex justify-content-between align-items-center border-bottom pb-2 mb-4">
                                 <h5 class="text-success mb-0"><i class="fas fa-users"></i> Data Anggota Rombongan</h5>
-                                <button type="button" class="btn btn-outline-success btn-sm btn-add" id="btnTambahPeserta">
+                                <button type="button" class="btn btn-outline-success btn-sm btn-add"
+                                    id="btnTambahPeserta">
                                     <i class="fas fa-plus"></i> Tambah Anggota
                                 </button>
                             </div>
@@ -333,12 +363,15 @@ if (!$setting) {
                         </div>
                     </div>
                     <!-- END STEP 2 -->
-                    
+
                     <!-- STEP 3: SYARAT & KETENTUAN -->
                     <div class="step-content" id="step-3">
                         <div class="form-card mb-4">
-                            <h5 class="text-success border-bottom pb-2 mb-3"><i class="fas fa-file-contract"></i> Syarat & Ketentuan Pendakian</h5>
-                            <div class="p-3 bg-light rounded border mb-3" style="max-height: 200px; overflow-y: auto; white-space: pre-wrap; font-size: 0.9rem;"><?= htmlspecialchars($setting['syarat_ketentuan']) ?></div>
+                            <h5 class="text-success border-bottom pb-2 mb-3"><i class="fas fa-file-contract"></i> Syarat
+                                & Ketentuan Pendakian</h5>
+                            <div class="p-3 bg-light rounded border mb-3"
+                                style="max-height: 200px; overflow-y: auto; white-space: pre-wrap; font-size: 0.9rem;">
+                                <?= htmlspecialchars($setting['syarat_ketentuan']) ?></div>
                             <div class="form-check mb-2">
                                 <input class="form-check-input" type="checkbox" id="agree_terms" required>
                                 <label class="form-check-label fw-bold" for="agree_terms">
@@ -349,7 +382,8 @@ if (!$setting) {
 
                         <!-- Layanan Tambahan (Add-ons) -->
                         <div id="addonsSection" class="form-card" style="display: none;">
-                            <h5 class="text-success border-bottom pb-2 mb-3"><i class="fas fa-tags"></i> Tiket Utama &amp; Tiket Tambahan</h5>
+                            <h5 class="text-success border-bottom pb-2 mb-3"><i class="fas fa-tags"></i> Tiket Utama
+                                &amp; Tiket Tambahan</h5>
                             <div id="addonsContainer" class="row">
                                 <!-- Dirender via JS -->
                             </div>
@@ -360,23 +394,30 @@ if (!$setting) {
                     <!-- STEP 4: REKAP PEMBAYARAN -->
                     <div class="step-content" id="step-4">
                         <div class="form-card">
-                            <h5 class="text-success border-bottom pb-2 mb-3"><i class="fas fa-receipt"></i> Rekap Pembayaran</h5>
+                            <h5 class="text-success border-bottom pb-2 mb-3"><i class="fas fa-receipt"></i> Rekap
+                                Pembayaran</h5>
                             <div class="alert alert-warning mb-4 shadow-sm border-warning">
-                                <strong><i class="fas fa-exclamation-triangle"></i> Pastikan data benar sebelum lanjut!</strong><br>
+                                <strong><i class="fas fa-exclamation-triangle"></i> Pastikan data benar sebelum
+                                    lanjut!</strong><br>
                                 Harap periksa kembali rincian peserta dan tagihan Anda.
                             </div>
-                            
+
                             <div id="rekapDetailContainer" class="bg-light p-3 rounded border mb-4">
                                 <!-- Konten rekap akan di-render via Javascript -->
                             </div>
 
                             <div id="checkoutSection">
                                 <!-- CAPTCHA Info (v3) -->
-                                <div class="p-3 border rounded bg-white shadow-sm mb-4" style="border-left: 4px solid #10b981 !important;">
-                                    <small class="text-muted"><i class="fas fa-shield-alt text-success"></i> Dilindungi oleh reCAPTCHA. <a href="https://policies.google.com/privacy" target="_blank">Privasi</a> - <a href="https://policies.google.com/terms" target="_blank">Ketentuan</a></small>
+                                <div class="p-3 border rounded bg-white shadow-sm mb-4"
+                                    style="border-left: 4px solid #10b981 !important;">
+                                    <small class="text-muted"><i class="fas fa-shield-alt text-success"></i> Dilindungi
+                                        oleh reCAPTCHA. <a href="https://policies.google.com/privacy"
+                                            target="_blank">Privasi</a> - <a href="https://policies.google.com/terms"
+                                            target="_blank">Ketentuan</a></small>
                                 </div>
 
-                                <button type="button" class="btn btn-success btn-lg w-100 mt-4 rounded-pill shadow-sm" id="btnSubmitAjax">
+                                <button type="button" class="btn btn-success btn-lg w-100 mt-4 rounded-pill shadow-sm"
+                                    id="btnSubmitAjax">
                                     <i class="fas fa-lock"></i> Kunci Kuota & Lanjut
                                 </button>
                             </div>
@@ -388,8 +429,10 @@ if (!$setting) {
 
                     <!-- Wizard Navigation Buttons -->
                     <div class="d-flex justify-content-between mt-4 mb-5">
-                        <button type="button" class="btn btn-outline-secondary px-4 d-none rounded-pill fw-bold" id="btnPrev"><i class="fas fa-arrow-left me-2"></i> Kembali</button>
-                        <button type="button" class="btn btn-success px-4 ms-auto rounded-pill fw-bold shadow-sm" id="btnNext">Selanjutnya <i class="fas fa-arrow-right ms-2"></i></button>
+                        <button type="button" class="btn btn-outline-secondary px-4 d-none rounded-pill fw-bold"
+                            id="btnPrev"><i class="fas fa-arrow-left me-2"></i> Kembali</button>
+                        <button type="button" class="btn btn-success px-4 ms-auto rounded-pill fw-bold shadow-sm"
+                            id="btnNext">Selanjutnya <i class="fas fa-arrow-right ms-2"></i></button>
                     </div>
                 </div>
 
@@ -416,7 +459,8 @@ if (!$setting) {
                                 <i class="fas fa-clock"></i> Durasi: 0 Hari (0 Weekday, 0 Weekend)
                             </p>
                             <!-- Detail breakdown container -->
-                            <div id="detailBreakdown" class="mt-3 p-2 bg-light rounded small text-secondary" style="display: none; border-left: 3px solid #198754;">
+                            <div id="detailBreakdown" class="mt-3 p-2 bg-light rounded small text-secondary"
+                                style="display: none; border-left: 3px solid #198754;">
                                 <!-- To be filled by JS -->
                             </div>
                             <p class="d-flex justify-content-between fw-bold fs-5 mt-3 text-dark border-top pt-2">
@@ -424,7 +468,7 @@ if (!$setting) {
                                 <span id="txtTotal" class="text-success">Rp 0</span>
                             </p>
                         </div>
-                        
+
                         <p class="text-center small text-danger mt-3 fw-bold" id="txtSyaratMin">
                             * Pilih Jalur untuk memulai pendaftaran.
                         </p>
@@ -436,7 +480,7 @@ if (!$setting) {
 
     <script>
         document.addEventListener('DOMContentLoaded', function () {
-            
+
             function showInlineAlert(message, type = 'danger') {
                 const alertContainer = document.getElementById('alertContainer');
                 alertContainer.innerHTML = `
@@ -457,10 +501,21 @@ if (!$setting) {
 
             let minPeserta = 0;
             let durasiHari = 2;
+            let minHariBooking = 1;
+            const serverTodayStr = "<?= date('Y-m-d') ?>";
             const maxPeserta = 30;
             let participantCount = 0;
             const hariLibur = <?= $liburJson ?>;
             let currentSisaKuota = 999;
+
+            function getMinBookingDateStr(daysOffset) {
+                const parts = serverTodayStr.split('-').map(Number);
+                const d = new Date(parts[0], parts[1] - 1, parts[2] + Math.max(0, daysOffset));
+                const yyyy = d.getFullYear();
+                const mm = String(d.getMonth() + 1).padStart(2, '0');
+                const dd = String(d.getDate()).padStart(2, '0');
+                return `${yyyy}-${mm}-${dd}`;
+            }
 
             // --- WIZARD LOGIC ---
             let currentStep = 1;
@@ -468,7 +523,7 @@ if (!$setting) {
             const btnPrev = document.getElementById('btnPrev');
             const btnNext = document.getElementById('btnNext');
             const checkoutSection = document.getElementById('checkoutSection');
-            
+
             function showStep(step) {
                 // Hide all steps
                 document.querySelectorAll('.step-content').forEach(el => el.classList.remove('active'));
@@ -477,18 +532,18 @@ if (!$setting) {
                     if (parseInt(el.innerText) < step) el.classList.add('completed');
                     else el.classList.remove('completed');
                 });
-                
+
                 // Show current step
                 document.getElementById('step-' + step).classList.add('active');
                 document.getElementById('indicator-' + step).classList.add('active');
-                
+
                 // Toggle Buttons
                 if (step === 1) {
                     btnPrev.classList.add('d-none');
                 } else {
                     btnPrev.classList.remove('d-none');
                 }
-                
+
                 if (step === totalSteps) {
                     btnNext.classList.add('d-none');
                     renderRekapPembayaran();
@@ -497,7 +552,7 @@ if (!$setting) {
                 }
                 window.scrollTo({ top: 0, behavior: 'smooth' });
             }
-            
+
             function validateStep(step) {
                 if (step === 1) {
                     if (selectJalur.value === '') {
@@ -506,6 +561,14 @@ if (!$setting) {
                     }
                     if (!tglMasuk.value || !tglKeluar.value) {
                         showInlineAlert('Silakan isi Tanggal Naik dan Tanggal Turun.', 'warning');
+                        return false;
+                    }
+                    const minAllowedDate = getMinBookingDateStr(minHariBooking);
+                    if (tglMasuk.value < minAllowedDate) {
+                        const msgMinHari = minHariBooking === 0
+                            ? 'Tanggal naik tidak boleh sebelum hari ini.'
+                            : `Pendaftaran untuk jalur ini maksimal dilakukan H-${minHariBooking} (minimal ${minHariBooking} hari sebelum tanggal naik).`;
+                        showInlineAlert(msgMinHari, 'danger');
                         return false;
                     }
                     const start = new Date(tglMasuk.value + 'T00:00:00');
@@ -523,7 +586,7 @@ if (!$setting) {
                         return false;
                     }
                 }
-                
+
                 if (step === 2) {
                     if (participantCount < minPeserta) {
                         showInlineAlert(`Jalur ini mensyaratkan rombongan minimal ${minPeserta} orang. Silakan tambah anggota.`, 'warning');
@@ -545,7 +608,7 @@ if (!$setting) {
                         return false;
                     }
                 }
-                
+
                 if (step === 3) {
                     if (!document.getElementById('agree_terms').checked) {
                         showInlineAlert('Anda harus menyetujui Syarat & Ketentuan sebelum melanjutkan.', 'danger');
@@ -554,16 +617,16 @@ if (!$setting) {
                 }
                 return true;
             }
-            
-            btnNext.addEventListener('click', function() {
+
+            btnNext.addEventListener('click', function () {
                 if (validateStep(currentStep)) {
                     currentStep++;
                     if (currentStep > totalSteps) currentStep = totalSteps;
                     showStep(currentStep);
                 }
             });
-            
-            btnPrev.addEventListener('click', function() {
+
+            btnPrev.addEventListener('click', function () {
                 currentStep--;
                 if (currentStep < 1) currentStep = 1;
                 showStep(currentStep);
@@ -574,7 +637,7 @@ if (!$setting) {
                 const jalur = selectJalur.value;
                 const tgl = tglMasuk.value;
                 const kuotaInfo = document.getElementById('kuotaInfo');
-                
+
                 if (jalur && tgl) {
                     fetch(`check_kuota.php?jalur_id=${jalur}&tanggal_masuk=${tgl}`)
                         .then(r => r.json())
@@ -738,13 +801,13 @@ if (!$setting) {
                     </div>
                     <input type="hidden" name="peserta[${participantIndex}][is_ketua]" value="${isKetua ? 1 : 0}">
                 </div>`;
-                
+
                 if (participantCount === 0) {
                     container.innerHTML = ''; // Hapus placeholder
                 }
-                
+
                 container.insertAdjacentHTML('beforeend', html);
-                
+
                 const newItem = document.getElementById(`peserta-item-${participantIndex}`);
                 const btnH = newItem.querySelector('.btn-hapus');
                 if (btnH) {
@@ -756,15 +819,15 @@ if (!$setting) {
                         newItem.remove();
                         participantCount--;
                         calculateTotal();
-                        
+
                         if (participantCount === 0) {
                             container.appendChild(placeholder);
                         }
                     });
                 }
-                
+
                 newItem.querySelector('.select-kewarganegaraan').addEventListener('change', calculateTotal);
-                
+
                 participantCount++;
                 participantIndex++;
                 calculateTotal();
@@ -823,7 +886,7 @@ if (!$setting) {
                 document.querySelectorAll('.addon-input').forEach(input => {
                     let qty = 0;
                     let isPerOrang = input.getAttribute('data-tipe') === 'Per Orang';
-                    
+
                     if (input.type === 'checkbox') {
                         if (input.checked) {
                             qty = isPerOrang ? participantCount : 1;
@@ -831,19 +894,19 @@ if (!$setting) {
                     } else if (input.type === 'number') {
                         qty = parseInt(input.value) || 0;
                     }
-                    
+
                     if (qty > 0) {
                         let hWd = parseFloat(input.getAttribute('data-weekday')) || 0;
                         let hWe = parseFloat(input.getAttribute('data-weekend')) || 0;
                         let nama = input.getAttribute('data-nama');
-                        
+
                         let isWeekendEntry = isWeekendOrHoliday(tglMasuk.value);
                         let finalHarga = isWeekendEntry ? (hWe > 0 ? hWe : hWd) : hWd;
-                        
+
                         let addonTotal = qty * finalHarga;
-                        
+
                         total += addonTotal;
-                        
+
                         if (addonTotal > 0) {
                             let typeHari = isWeekendEntry ? 'Libur' : 'Biasa';
                             breakdownHtml += `- ${nama} (${typeHari}): ${qty} x Rp ${finalHarga.toLocaleString('id-ID')} = Rp ${addonTotal.toLocaleString('id-ID')}<br>`;
@@ -860,14 +923,14 @@ if (!$setting) {
             function loadAddons(jalur_id) {
                 const section = document.getElementById('addonsSection');
                 const container = document.getElementById('addonsContainer');
-                
+
                 if (!jalur_id) {
                     section.style.display = 'none';
                     container.innerHTML = '';
                     calculateTotal();
                     return;
                 }
-                
+
                 fetch(`get_tiket.php?jalur_id=${jalur_id}`)
                     .then(res => res.json())
                     .then(data => {
@@ -883,7 +946,7 @@ if (!$setting) {
                                 let utamaBadge = t.is_utama == 1 ? '<span class="badge bg-success ms-1">Tiket Utama</span>' : '';
                                 let badgeInfo = t.tipe_satuan === 'Per Orang' ? 'Per Org' : 'Satuan/Kendaraan';
                                 let attr = `data-nama="${t.nama_tiket}" data-weekday="${t.harga_weekday}" data-weekend="${t.harga_weekend}" data-tipe="${t.tipe_satuan}"`;
-                                
+
                                 html += `<div class="col-md-6 mb-3">
                                     <div class="p-3 border rounded shadow-sm bg-white h-100 position-relative">
                                         <div class="fw-bold text-dark">${t.nama_tiket} ${utamaBadge}<span class="badge bg-light text-dark border ms-1">${badgeInfo}</span></div>
@@ -893,7 +956,7 @@ if (!$setting) {
                                         <input type="hidden" name="addons[${index}][nama_tiket]" value="${t.nama_tiket}">
                                         <input type="hidden" name="addons[${index}][tipe_satuan]" value="${t.tipe_satuan}">
                                         `;
-                                
+
                                 if (t.is_wajib == 1) {
                                     html += `<div class="form-check mt-2">
                                                 <input class="form-check-input addon-input border-danger" type="checkbox" name="addons[${index}][checked]" value="1" checked onclick="return false;" ${attr}>
@@ -928,19 +991,39 @@ if (!$setting) {
             selectJalur.addEventListener('change', function () {
                 const badgeDurasi = document.getElementById('badgeDurasiKunci');
                 const infoDurasi = document.getElementById('infoDurasiKunci');
+                const badgeMinHari = document.getElementById('badgeMinHari');
+                const infoMinHari = document.getElementById('infoMinHari');
                 if (this.selectedIndex > 0) {
                     const selectedOption = this.options[this.selectedIndex];
                     minPeserta = parseInt(selectedOption.getAttribute('data-min')) || 4;
                     durasiHari = Math.max(1, parseInt(selectedOption.getAttribute('data-durasi')) || 2);
+                    const parsedMinHari = parseInt(selectedOption.getAttribute('data-min-hari'), 10);
+                    minHariBooking = isNaN(parsedMinHari) ? 1 : Math.max(0, parsedMinHari);
+
                     const durasiDesc = durasiHari > 1 ? `${durasiHari} Hari ${durasiHari - 1} Malam` : '1 Hari (PP)';
-                    
-                    const syaratHtml = `* Minimal <strong>${minPeserta}</strong> orang. Durasi pendakian terkunci <strong>${durasiHari} hari</strong> (${durasiDesc}).`;
+                    const minDateAllowed = getMinBookingDateStr(minHariBooking);
+                    const minHariLabel = minHariBooking === 0 ? 'Bisa Hari H (H-0)' : `Maks. H-${minHariBooking}`;
+                    const minHariDesc = minHariBooking === 0
+                        ? 'Pendaftaran jalur ini diperbolehkan hingga <strong>Hari H (H-0)</strong>.'
+                        : `Pendaftaran jalur ini maksimal dilakukan <strong>H-${minHariBooking}</strong> (${minHariBooking} hari sebelum naik).`;
+
+                    tglMasuk.min = minDateAllowed;
+                    if (badgeMinHari) badgeMinHari.textContent = minHariLabel;
+                    if (infoMinHari) infoMinHari.innerHTML = `<i class="fas fa-info-circle"></i> ${minHariDesc}`;
+
+                    const syaratHtml = `* Minimal <strong>${minPeserta}</strong> orang. Durasi terkunci <strong>${durasiHari} hari</strong> (${durasiDesc}). Batas booking: <strong>${minHariLabel}</strong>.`;
                     document.getElementById('txtSyaratMin').innerHTML = syaratHtml;
                     if (badgeDurasi) badgeDurasi.innerHTML = `<i class="fas fa-lock"></i> Terkunci ${durasiHari} Hari`;
                     if (infoDurasi) infoDurasi.innerHTML = `<i class="fas fa-info-circle"></i> Durasi pendakian untuk jalur ini otomatis terkunci <strong>${durasiHari} hari</strong> (${durasiDesc}).`;
 
-                    // Update tanggal keluar & kuota sesuai durasi jalur
-                    if (tglMasuk.value) {
+                    // Jika tanggal naik yang sudah dipilih lebih cepat dari batas H-berapa jalur baru, reset & beri peringatan
+                    if (tglMasuk.value && tglMasuk.value < minDateAllowed) {
+                        tglMasuk.value = '';
+                        tglKeluar.value = '';
+                        document.getElementById('kuotaInfo').style.display = 'none';
+                        currentSisaKuota = 999;
+                        showInlineAlert(`Tanggal naik direset karena jalur ini menerapkan batas booking ${minHariLabel}. Silakan pilih tanggal naik minimal ${minDateAllowed}.`, 'warning');
+                    } else if (tglMasuk.value) {
                         setLockedTanggalKeluar(tglMasuk.value);
                         checkSisaKuota();
                     }
@@ -949,12 +1032,16 @@ if (!$setting) {
                     while (participantCount < minPeserta) {
                         addPeserta();
                     }
-                    
+
                     loadAddons(this.value);
                 } else {
                     minPeserta = 0;
                     durasiHari = 2;
-                    document.getElementById('txtSyaratMin').innerHTML = `* Pilih Jalur untuk melihat minimal kuota.`;
+                    minHariBooking = 1;
+                    tglMasuk.min = serverTodayStr;
+                    document.getElementById('txtSyaratMin').innerHTML = `* Pilih Jalur untuk melihat syarat pendaftaran.`;
+                    if (badgeMinHari) badgeMinHari.textContent = 'Sesuai Jalur';
+                    if (infoMinHari) infoMinHari.innerHTML = `<i class="fas fa-info-circle"></i> Batas maksimal booking (H-berapa) mengikuti aturan jalur yang dipilih.`;
                     if (badgeDurasi) badgeDurasi.innerHTML = `<i class="fas fa-lock"></i> Terkunci Sesuai Jalur`;
                     if (infoDurasi) infoDurasi.innerHTML = `<i class="fas fa-info-circle"></i> Tanggal turun otomatis terkunci sesuai durasi jalur yang dipilih.`;
                     loadAddons(null);
@@ -1001,7 +1088,7 @@ if (!$setting) {
                                 </thead>
                                 <tbody>
                 `;
-                
+
                 // Ambil daftar peserta dari input form
                 for (let i = 1; i <= participantCount; i++) {
                     const namaInput = document.querySelector(`input[name="peserta[${i}][nama_lengkap]"]`);
@@ -1014,7 +1101,7 @@ if (!$setting) {
                                  </tr>`;
                     }
                 }
-                
+
                 html += `
                                 </tbody>
                             </table>
@@ -1041,17 +1128,25 @@ if (!$setting) {
             // Validasi & AJAX Submit
             document.getElementById('btnSubmitAjax').addEventListener('click', function (e) {
                 e.preventDefault();
-                
+
                 if (participantCount < minPeserta) {
                     showInlineAlert(`Jalur ini mensyaratkan rombongan minimal ${minPeserta} orang. Silakan tambah anggota.`, 'danger');
                     return;
                 }
+                const minAllowedSubmitDate = getMinBookingDateStr(minHariBooking);
+                if (!tglMasuk.value || tglMasuk.value < minAllowedSubmitDate) {
+                    const msgMinHari = minHariBooking === 0
+                        ? 'Tanggal naik tidak boleh sebelum hari ini.'
+                        : `Pendaftaran untuk jalur ini maksimal dilakukan H-${minHariBooking} (minimal ${minHariBooking} hari sebelum tanggal naik).`;
+                    showInlineAlert(msgMinHari, 'danger');
+                    return;
+                }
                 const start = new Date(tglMasuk.value + 'T00:00:00');
                 const end = new Date(tglKeluar.value + 'T00:00:00');
-                
+
                 const diffTime = end.getTime() - start.getTime();
                 const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1;
-                
+
                 if (diffDays !== durasiHari) {
                     showInlineAlert(`Durasi pendakian untuk jalur ini terkunci tepat ${durasiHari} hari.`, 'danger');
                     return;
@@ -1062,35 +1157,35 @@ if (!$setting) {
                 const formData = new FormData(form);
                 const btn = this;
                 const originalText = btn.innerHTML;
-                
+
                 btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Memproses...';
                 btn.disabled = true;
 
                 // Eksekusi reCAPTCHA v3 secara invisible
-                grecaptcha.ready(function() {
-                    grecaptcha.execute('6Lco0KQtAAAAAPnGlK6qYe_t2Su8dCN6ojFMUmju', {action: 'submit'}).then(function(token) {
+                grecaptcha.ready(function () {
+                    grecaptcha.execute('6Lco0KQtAAAAAPnGlK6qYe_t2Su8dCN6ojFMUmju', { action: 'submit' }).then(function (token) {
                         formData.append('g-recaptcha-response', token);
-                        
+
                         fetch('booking_proses.php', {
                             method: 'POST',
                             body: formData
                         })
-                        .then(response => response.json())
-                        .then(data => {
-                            if (data.status === 'success') {
-                                window.location.href = data.data.redirect;
-                            } else {
-                                showInlineAlert(data.message, 'danger');
+                            .then(response => response.json())
+                            .then(data => {
+                                if (data.status === 'success') {
+                                    window.location.href = data.data.redirect;
+                                } else {
+                                    showInlineAlert(data.message, 'danger');
+                                    btn.innerHTML = originalText;
+                                    btn.disabled = false;
+                                }
+                            })
+                            .catch(error => {
+                                console.error('Error:', error);
+                                showInlineAlert('Terjadi kesalahan pada sistem. Silakan coba lagi.', 'danger');
                                 btn.innerHTML = originalText;
                                 btn.disabled = false;
-                            }
-                        })
-                        .catch(error => {
-                            console.error('Error:', error);
-                            showInlineAlert('Terjadi kesalahan pada sistem. Silakan coba lagi.', 'danger');
-                            btn.innerHTML = originalText;
-                            btn.disabled = false;
-                        });
+                            });
                     });
                 });
             });

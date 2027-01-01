@@ -28,7 +28,8 @@ $pay_start_date = ($canValidate && isset($_GET['pay_start_date']) && $isValidDat
 $pay_end_date = ($canValidate && isset($_GET['pay_end_date']) && $isValidDate($_GET['pay_end_date'])) ? $_GET['pay_end_date'] : '';
 $filter_status = isset($_GET['status_kunjungan']) ? $_GET['status_kunjungan'] : '';
 $filter_bayar = isset($_GET['status_pembayaran']) ? $_GET['status_pembayaran'] : '';
-$filter_setor = ($canValidate && isset($_GET['status_setor']) && in_array($_GET['status_setor'], ['0', '1'], true)) ? $_GET['status_setor'] : '';
+$allowedSetorFilters = $canValidate ? ['0', '1', 'pbpjwa_1', 'pbpjwa_0', 'dokter_1', 'dokter_0'] : ['pbpjwa_1', 'pbpjwa_0'];
+$filter_setor = (isset($_GET['status_setor']) && in_array($_GET['status_setor'], $allowedSetorFilters, true)) ? $_GET['status_setor'] : '';
 $search_kode = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
 
 $whereClause = "WHERE 1=1";
@@ -70,9 +71,14 @@ if (!empty($filter_bayar)) {
     $whereClause .= " AND b.status_pembayaran = ?";
     $params[] = $filter_bayar;
 }
-if ($filter_setor !== '') {
-    $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor = ?";
-    $params[] = (int)$filter_setor;
+if ($filter_setor === '1' || $filter_setor === 'pbpjwa_1') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor = 1 AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND LOWER(ba_s.nama_tiket) LIKE '%pbpjwa%')";
+} elseif ($filter_setor === '0' || $filter_setor === 'pbpjwa_0') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND (b.sudah_setor = 0 OR b.sudah_setor IS NULL) AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND LOWER(ba_s.nama_tiket) LIKE '%pbpjwa%')";
+} elseif ($filter_setor === 'dokter_1') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor_dokter = 1 AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND (LOWER(ba_s.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba_s.nama_tiket) LIKE '%dokter%' OR LOWER(ba_s.nama_tiket) LIKE '%medis%' OR LOWER(ba_s.nama_tiket) LIKE '%sehat%'))";
+} elseif ($filter_setor === 'dokter_0') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND (b.sudah_setor_dokter = 0 OR b.sudah_setor_dokter IS NULL) AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND (LOWER(ba_s.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba_s.nama_tiket) LIKE '%dokter%' OR LOWER(ba_s.nama_tiket) LIKE '%medis%' OR LOWER(ba_s.nama_tiket) LIKE '%sehat%'))";
 }
 if ($search_kode !== '') {
     $like = '%' . $search_kode . '%';
@@ -89,7 +95,8 @@ $orderBy = (!empty($pay_start_date) || !empty($pay_end_date))
 
 $stmt = $conn->prepare("
     SELECT b.id, b.kode_booking, b.created_at, j.nama_jalur, b.tanggal_masuk, b.tanggal_keluar, 
-           b.total_pembayaran, b.status_pembayaran, b.tanggal_bayar, b.sudah_setor, b.tanggal_setor, b.status_kunjungan,
+           b.total_pembayaran, b.status_pembayaran, b.tanggal_bayar, b.sudah_setor, b.tanggal_setor,
+           b.sudah_setor_dokter, b.tanggal_setor_dokter, b.status_kunjungan,
            (SELECT COUNT(*) FROM peserta WHERE booking_id = b.id) as jumlah_peserta,
            (SELECT nama_lengkap FROM peserta WHERE booking_id = b.id AND is_ketua = 1 LIMIT 1) as nama_ketua,
            (SELECT no_identitas FROM peserta WHERE booking_id = b.id AND is_ketua = 1 LIMIT 1) as nik_ketua,
@@ -147,10 +154,33 @@ usort($kolomAddons, function($a, $b) {
 
 // Siapkan akumulasi ringkasan split per item (khusus status Paid)
 $splitSummary = [
-    '__tiket_masuk__' => ['label' => 'Tiket Masuk (WNI/WNA)', 'qty' => 0, 'total' => 0.0, 'sudah_setor' => 0.0, 'belum_setor' => 0.0]
+    '__tiket_masuk__' => [
+        'label' => 'Tiket Masuk (WNI/WNA)',
+        'kategori' => 'lainnya',
+        'tujuan' => 'Kas / BTNGC',
+        'qty' => 0,
+        'total' => 0.0,
+        'sudah_setor' => null,
+        'belum_setor' => null,
+    ]
 ];
 foreach ($kolomAddons as $ka) {
-    $splitSummary[$ka] = ['label' => $ka, 'qty' => 0, 'total' => 0.0, 'sudah_setor' => 0.0, 'belum_setor' => 0.0];
+    $cat = getItemSetorCategory($ka);
+    $tujuan = 'Kas / Lainnya';
+    if ($cat === 'pbpjwa') $tujuan = 'Setor ke Admin Jalur';
+    elseif ($cat === 'dokter') $tujuan = 'Setor ke Dokter';
+    elseif (stripos($ka, 'PNBP') !== false) $tujuan = 'Kas Negara (PNBP)';
+    elseif (stripos($ka, 'Asuransi') !== false) $tujuan = 'Pihak Asuransi';
+
+    $splitSummary[$ka] = [
+        'label' => $ka,
+        'kategori' => $cat,
+        'tujuan' => $tujuan,
+        'qty' => 0,
+        'total' => 0.0,
+        'sudah_setor' => ($cat === 'pbpjwa' || $cat === 'dokter') ? 0.0 : null,
+        'belum_setor' => ($cat === 'pbpjwa' || $cat === 'dokter') ? 0.0 : null,
+    ];
 }
 
 // Nama jalur untuk judul laporan
@@ -178,8 +208,10 @@ if (!empty($pay_start_date) || !empty($pay_end_date)) {
     $periodeBayarLabel = ($pay_start_date ? date('d/m/Y', strtotime($pay_start_date)) : 'Awal') . ' s/d ' . ($pay_end_date ? date('d/m/Y', strtotime($pay_end_date)) : 'Akhir');
 }
 $setorFilterLabel = 'Semua';
-if ($filter_setor === '1') $setorFilterLabel = 'Sudah Setor';
-elseif ($filter_setor === '0') $setorFilterLabel = 'Belum Setor';
+if ($filter_setor === '1' || $filter_setor === 'pbpjwa_1') $setorFilterLabel = 'PBPJWA (Jalur): Sudah Setor';
+elseif ($filter_setor === '0' || $filter_setor === 'pbpjwa_0') $setorFilterLabel = 'PBPJWA (Jalur): Belum Setor';
+elseif ($filter_setor === 'dokter_1') $setorFilterLabel = 'Kesehatan (Dokter): Sudah Setor';
+elseif ($filter_setor === 'dokter_0') $setorFilterLabel = 'Kesehatan (Dokter): Belum Setor';
 
 $e = function($v) {
     return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
@@ -251,14 +283,14 @@ echo "\xEF\xBB\xBF";
     </style>
 </head>
 <body>
-    <div class="report-title">LAPORAN DATA PENDAFTARAN &amp; PEMBAYARAN TIKET PENDAKIAN TNGC</div>
+    <div class="report-title"><?= $isAdminJalur ? 'LAPORAN DATA PENDAFTARAN &amp; DANA PBPJWA JALUR TNGC' : 'LAPORAN DATA PENDAFTARAN &amp; PEMBAYARAN TIKET PENDAKIAN TNGC' ?></div>
     <div class="report-meta">
         <strong>Jalur:</strong> <?= $e($namaJalurFilter) ?> &nbsp;|&nbsp;
         <strong>Periode Naik:</strong> <?= $e($periodeLabel) ?> &nbsp;|&nbsp;
         <?php if ($canValidate): ?>
         <strong>Periode Bayar:</strong> <?= $e($periodeBayarLabel) ?> &nbsp;|&nbsp;
-        <strong>Status Setor:</strong> <?= $e($setorFilterLabel) ?> &nbsp;|&nbsp;
         <?php endif; ?>
+        <strong>Status Setor:</strong> <?= $e($setorFilterLabel) ?> &nbsp;|&nbsp;
         <strong>Status Bayar:</strong> <?= $e($filter_bayar ?: 'Semua Status') ?> &nbsp;|&nbsp;
         <strong>Dicetak:</strong> <?= date('d/m/Y H:i') ?>
     </div>
@@ -281,12 +313,17 @@ echo "\xEF\xBB\xBF";
                 <th>Status Kunjungan</th>
                 <th>Status Bayar</th>
                 <th>Tgl Bayar</th>
-                <th>Status Setor</th>
-                <th>Tiket Masuk (Rp)</th>
-                <?php foreach ($kolomAddons as $ka): ?>
-                    <th><?= $e($ka) ?> (Rp)</th>
-                <?php endforeach; ?>
-                <th>Total Tagihan (Rp)</th>
+                <th>Setor PBPJWA (Jalur)</th>
+                <?php if ($isAdminJalur): ?>
+                    <th>Dana PBPJWA (Rp)</th>
+                <?php else: ?>
+                    <th>Setor Kesehatan (Dokter)</th>
+                    <th>Tiket Masuk (Rp)</th>
+                    <?php foreach ($kolomAddons as $ka): ?>
+                        <th><?= $e($ka) ?> (Rp)</th>
+                    <?php endforeach; ?>
+                    <th>Total Tagihan (Rp)</th>
+                <?php endif; ?>
             </tr>
         </thead>
         <tbody>
@@ -296,7 +333,10 @@ echo "\xEF\xBB\xBF";
             $grandTotalTiketMasuk = 0.0;
             $grandTotalAddons = array_fill_keys($kolomAddons, 0.0);
             $grandTotalTagihan = 0.0;
-            $totalCols = 18 + count($kolomAddons);
+            $grandTotalPbpjwa = 0.0;
+            $pbpjwaPaidSetor = 0.0;
+            $pbpjwaPaidBelum = 0.0;
+            $totalCols = $isAdminJalur ? 17 : (19 + count($kolomAddons));
 
             if (empty($data)):
             ?>
@@ -328,8 +368,14 @@ echo "\xEF\xBB\xBF";
                     // Hitung rincian per item (Tiket Masuk & masing-masing Add-on)
                     $rowAddons = $bookingAddonsMap[$bid] ?? [];
                     $sumAddonsRow = 0.0;
-                    foreach ($rowAddons as $adInfo) {
-                        $sumAddonsRow += (float)$adInfo['subtotal'];
+                    $pbpjwaRow = 0.0;
+                    $dokterRow = 0.0;
+                    foreach ($rowAddons as $adNama => $adInfo) {
+                        $subVal = (float)$adInfo['subtotal'];
+                        $sumAddonsRow += $subVal;
+                        $catRow = getItemSetorCategory($adNama);
+                        if ($catRow === 'pbpjwa') $pbpjwaRow += $subVal;
+                        elseif ($catRow === 'dokter') $dokterRow += $subVal;
                     }
                     $totalBayar = (float)$row['total_pembayaran'];
                     $tiketMasukRow = $totalBayar - $sumAddonsRow;
@@ -340,35 +386,57 @@ echo "\xEF\xBB\xBF";
                     elseif ($statusBayar === 'Expired') $statusClass = 'badge-expired';
 
                     $tglBayarStr = !empty($row['tanggal_bayar']) ? date('d/m/Y H:i', strtotime($row['tanggal_bayar'])) : '-';
-                    $isSetor = !empty($row['sudah_setor']);
-                    if ($statusBayar === 'Paid') {
-                        $statusSetorStr = $isSetor
+                    $isSetorPbpjwa = !empty($row['sudah_setor']);
+                    $isSetorDokter = !empty($row['sudah_setor_dokter']);
+
+                    if ($statusBayar === 'Paid' && $pbpjwaRow > 0) {
+                        $statusSetorPbpjwaStr = $isSetorPbpjwa
                             ? 'Sudah Setor' . (!empty($row['tanggal_setor']) ? ' (' . date('d/m/Y', strtotime($row['tanggal_setor'])) . ')' : '')
                             : 'Belum Setor';
-                        $setorClass = $isSetor ? 'badge-paid' : 'badge-pending';
+                        $setorPbpjwaClass = $isSetorPbpjwa ? 'badge-paid' : 'badge-pending';
                     } else {
-                        $statusSetorStr = '-';
-                        $setorClass = '';
+                        $statusSetorPbpjwaStr = '-';
+                        $setorPbpjwaClass = '';
+                    }
+
+                    if ($statusBayar === 'Paid' && $dokterRow > 0) {
+                        $statusSetorDokterStr = $isSetorDokter
+                            ? 'Sudah Setor' . (!empty($row['tanggal_setor_dokter']) ? ' (' . date('d/m/Y', strtotime($row['tanggal_setor_dokter'])) . ')' : '')
+                            : 'Belum Setor';
+                        $setorDokterClass = $isSetorDokter ? 'badge-paid' : 'badge-pending';
+                    } else {
+                        $statusSetorDokterStr = '-';
+                        $setorDokterClass = '';
                     }
 
                     $jmlPeserta = (int)$row['jumlah_peserta'];
                     $grandTotalPeserta += $jmlPeserta;
                     $grandTotalTiketMasuk += $tiketMasukRow;
                     $grandTotalTagihan += $totalBayar;
+                    $grandTotalPbpjwa += $pbpjwaRow;
 
                     // Akumulasi tabel Ringkasan Split (khusus transaksi Paid)
                     if ($statusBayar === 'Paid') {
+                        if ($pbpjwaRow > 0) {
+                            if ($isSetorPbpjwa) $pbpjwaPaidSetor += $pbpjwaRow;
+                            else $pbpjwaPaidBelum += $pbpjwaRow;
+                        }
+
                         $splitSummary['__tiket_masuk__']['qty'] += $jmlPeserta;
                         $splitSummary['__tiket_masuk__']['total'] += $tiketMasukRow;
-                        if ($isSetor) $splitSummary['__tiket_masuk__']['sudah_setor'] += $tiketMasukRow;
-                        else $splitSummary['__tiket_masuk__']['belum_setor'] += $tiketMasukRow;
 
                         foreach ($rowAddons as $adNama => $adInfo) {
                             $sub = (float)$adInfo['subtotal'];
+                            $catItem = $splitSummary[$adNama]['kategori'];
                             $splitSummary[$adNama]['qty'] += (int)$adInfo['qty'];
                             $splitSummary[$adNama]['total'] += $sub;
-                            if ($isSetor) $splitSummary[$adNama]['sudah_setor'] += $sub;
-                            else $splitSummary[$adNama]['belum_setor'] += $sub;
+                            if ($catItem === 'pbpjwa') {
+                                if ($isSetorPbpjwa) $splitSummary[$adNama]['sudah_setor'] += $sub;
+                                else $splitSummary[$adNama]['belum_setor'] += $sub;
+                            } elseif ($catItem === 'dokter') {
+                                if ($isSetorDokter) $splitSummary[$adNama]['sudah_setor'] += $sub;
+                                else $splitSummary[$adNama]['belum_setor'] += $sub;
+                            }
                         }
                     }
             ?>
@@ -388,15 +456,20 @@ echo "\xEF\xBB\xBF";
                     <td class="text-center"><?= $e($row['status_kunjungan'] ?? 'Booking') ?></td>
                     <td class="text-center <?= $statusClass ?>"><?= $e($statusBayar) ?></td>
                     <td class="text-center"><?= $e($tglBayarStr) ?></td>
-                    <td class="text-center <?= $setorClass ?>"><?= $e($statusSetorStr) ?></td>
-                    <td class="text-currency"><?= $tiketMasukRow ?></td>
-                    <?php foreach ($kolomAddons as $ka):
-                        $valAddon = isset($rowAddons[$ka]) ? (float)$rowAddons[$ka]['subtotal'] : 0.0;
-                        $grandTotalAddons[$ka] += $valAddon;
-                    ?>
-                        <td class="text-currency"><?= $valAddon ?></td>
-                    <?php endforeach; ?>
-                    <td class="text-currency"><?= $totalBayar ?></td>
+                    <td class="text-center <?= $setorPbpjwaClass ?>"><?= $e($statusSetorPbpjwaStr) ?></td>
+                    <?php if ($isAdminJalur): ?>
+                        <td class="text-currency"><?= $pbpjwaRow ?></td>
+                    <?php else: ?>
+                        <td class="text-center <?= $setorDokterClass ?>"><?= $e($statusSetorDokterStr) ?></td>
+                        <td class="text-currency"><?= $tiketMasukRow ?></td>
+                        <?php foreach ($kolomAddons as $ka):
+                            $valAddon = isset($rowAddons[$ka]) ? (float)$rowAddons[$ka]['subtotal'] : 0.0;
+                            $grandTotalAddons[$ka] += $valAddon;
+                        ?>
+                            <td class="text-currency"><?= $valAddon ?></td>
+                        <?php endforeach; ?>
+                        <td class="text-currency"><?= $totalBayar ?></td>
+                    <?php endif; ?>
                 </tr>
             <?php
                 endforeach;
@@ -408,25 +481,58 @@ echo "\xEF\xBB\xBF";
             <tr class="total-row">
                 <td colspan="11" class="text-right">TOTAL KESELURUHAN</td>
                 <td class="text-center"><?= $grandTotalPeserta ?></td>
-                <td colspan="4"></td>
-                <td class="text-currency"><?= $grandTotalTiketMasuk ?></td>
-                <?php foreach ($kolomAddons as $ka): ?>
-                    <td class="text-currency"><?= $grandTotalAddons[$ka] ?></td>
-                <?php endforeach; ?>
-                <td class="text-currency"><?= $grandTotalTagihan ?></td>
+                <?php if ($isAdminJalur): ?>
+                    <td colspan="4"></td>
+                    <td class="text-currency"><?= $grandTotalPbpjwa ?></td>
+                <?php else: ?>
+                    <td colspan="5"></td>
+                    <td class="text-currency"><?= $grandTotalTiketMasuk ?></td>
+                    <?php foreach ($kolomAddons as $ka): ?>
+                        <td class="text-currency"><?= $grandTotalAddons[$ka] ?></td>
+                    <?php endforeach; ?>
+                    <td class="text-currency"><?= $grandTotalTagihan ?></td>
+                <?php endif; ?>
             </tr>
         </tfoot>
         <?php endif; ?>
     </table>
 
-    <?php if ($canValidate && !empty($data)): ?>
+    <?php if ($isAdminJalur && !empty($data)): ?>
+    <br>
+    <div class="report-title" style="font-size: 12pt; margin-top: 12px;">RINGKASAN DANA PBPJWA JALUR (STATUS PAID)</div>
+    <table class="data-table" border="1" style="width: auto; min-width: 520px;">
+        <thead>
+            <tr>
+                <th>Keterangan Dana PBPJWA</th>
+                <th>Nominal (Rp)</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr class="row-odd">
+                <td><strong>PBPJWA Sudah Disetor Bendahara</strong></td>
+                <td class="text-currency badge-paid"><?= $pbpjwaPaidSetor ?></td>
+            </tr>
+            <tr class="row-even">
+                <td><strong>PBPJWA Belum Disetor Bendahara</strong></td>
+                <td class="text-currency badge-pending"><?= $pbpjwaPaidBelum ?></td>
+            </tr>
+        </tbody>
+        <tfoot>
+            <tr class="total-row">
+                <td class="text-right">TOTAL DANA PBPJWA (PAID)</td>
+                <td class="text-currency"><?= $pbpjwaPaidSetor + $pbpjwaPaidBelum ?></td>
+            </tr>
+        </tfoot>
+    </table>
+    <?php elseif ($canValidate && !empty($data)): ?>
     <br>
     <div class="report-title" style="font-size: 12pt; margin-top: 12px;">RINGKASAN SPLIT UANG MASUK PER ITEM (STATUS PAID)</div>
-    <table class="data-table" border="1" style="width: auto; min-width: 650px;">
+    <table class="data-table" border="1" style="width: auto; min-width: 760px;">
         <thead>
             <tr>
                 <th>No</th>
                 <th>Item Pembayaran / Pos Split</th>
+                <th>Tujuan Split</th>
                 <th>Total Qty</th>
                 <th>Total Lunas (Rp)</th>
                 <th>Sudah Setor (Rp)</th>
@@ -442,22 +548,28 @@ echo "\xEF\xBB\xBF";
             foreach ($splitSummary as $sKey => $sVal):
                 if ($sKey !== '__tiket_masuk__' && $sVal['total'] <= 0) continue;
                 $sumSplitLunas += $sVal['total'];
-                $sumSplitSetor += $sVal['sudah_setor'];
-                $sumSplitBelum += $sVal['belum_setor'];
+                if ($sVal['sudah_setor'] !== null) $sumSplitSetor += $sVal['sudah_setor'];
+                if ($sVal['belum_setor'] !== null) $sumSplitBelum += $sVal['belum_setor'];
             ?>
                 <tr class="<?= ($noSplit % 2 === 1) ? 'row-odd' : 'row-even' ?>">
                     <td class="text-center"><?= $noSplit++ ?></td>
                     <td><strong><?= $e($sVal['label']) ?></strong></td>
+                    <td><?= $e($sVal['tujuan']) ?></td>
                     <td class="text-center"><?= (int)$sVal['qty'] ?></td>
                     <td class="text-currency"><?= $sVal['total'] ?></td>
-                    <td class="text-currency badge-paid"><?= $sVal['sudah_setor'] ?></td>
-                    <td class="text-currency badge-pending"><?= $sVal['belum_setor'] ?></td>
+                    <?php if ($sVal['sudah_setor'] !== null): ?>
+                        <td class="text-currency badge-paid"><?= $sVal['sudah_setor'] ?></td>
+                        <td class="text-currency badge-pending"><?= $sVal['belum_setor'] ?></td>
+                    <?php else: ?>
+                        <td class="text-center">-</td>
+                        <td class="text-center">-</td>
+                    <?php endif; ?>
                 </tr>
             <?php endforeach; ?>
         </tbody>
         <tfoot>
             <tr class="total-row">
-                <td colspan="3" class="text-right">TOTAL SPLIT UANG MASUK (PAID)</td>
+                <td colspan="4" class="text-right">TOTAL UANG MASUK (PAID) &amp; TOTAL SETORAN JALUR + DOKTER</td>
                 <td class="text-currency"><?= $sumSplitLunas ?></td>
                 <td class="text-currency badge-paid"><?= $sumSplitSetor ?></td>
                 <td class="text-currency badge-pending"><?= $sumSplitBelum ?></td>

@@ -17,11 +17,12 @@ if (!empty($_POST['return_query'])) {
     $redirectBack .= "?" . ltrim($_POST['return_query'], '?');
 }
 
-// Proses Toggle Ceklis Sudah Setor via AJAX - Khusus Super Admin / Bendahara
+// Proses Toggle Ceklis Sudah Setor via AJAX (PBPJWA ke Jalur / Cek Kesehatan ke Dokter) - Khusus Super Admin / Bendahara
 if (isset($_POST['toggle_setor']) && $canValidate) {
     header('Content-Type: application/json');
     $id = (int)($_POST['booking_id'] ?? 0);
     $status_setor = (!empty($_POST['sudah_setor']) && $_POST['sudah_setor'] == '1') ? 1 : 0;
+    $setor_type = ($_POST['setor_type'] ?? 'pbpjwa') === 'dokter' ? 'dokter' : 'pbpjwa';
 
     $stmtCek = $conn->prepare("SELECT status_pembayaran FROM bookings WHERE id = ?");
     $stmtCek->execute([$id]);
@@ -32,11 +33,17 @@ if (isset($_POST['toggle_setor']) && $canValidate) {
         exit;
     }
 
-    $stmt = $conn->prepare("UPDATE bookings SET sudah_setor = ?, tanggal_setor = ? WHERE id = ?");
     $tglSetorNow = $status_setor ? date('Y-m-d H:i:s') : null;
+    if ($setor_type === 'dokter') {
+        $stmt = $conn->prepare("UPDATE bookings SET sudah_setor_dokter = ?, tanggal_setor_dokter = ? WHERE id = ?");
+    } else {
+        $stmt = $conn->prepare("UPDATE bookings SET sudah_setor = ?, tanggal_setor = ? WHERE id = ?");
+    }
+
     if ($stmt->execute([$status_setor, $tglSetorNow, $id])) {
         echo json_encode([
             'status' => 'success',
+            'setor_type' => $setor_type,
             'sudah_setor' => $status_setor,
             'tanggal_setor' => $tglSetorNow ? date('d M Y H:i', strtotime($tglSetorNow)) : ''
         ]);
@@ -46,15 +53,211 @@ if (isset($_POST['toggle_setor']) && $canValidate) {
     exit;
 }
 
-// Proses Tandai Sudah Setor Massal - Khusus Super Admin / Bendahara
+// AJAX: Ambil daftar transaksi Paid yang BELUM disetor per jalur (untuk Pop-up Proses Setor) - Khusus Super Admin / Bendahara
+if (isset($_GET['ajax_belum_setor']) && $canValidate) {
+    header('Content-Type: application/json');
+    try {
+        $setor_type = (isset($_GET['setor_type']) && $_GET['setor_type'] === 'dokter') ? 'dokter' : 'pbpjwa';
+        $req_jalur_id = isset($_GET['jalur_id']) ? (int)$_GET['jalur_id'] : 0;
+        $isValidDateAjax = fn($d) => is_string($d) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d);
+        $pay_from = (isset($_GET['pay_start_date']) && $isValidDateAjax($_GET['pay_start_date'])) ? $_GET['pay_start_date'] : '';
+        $pay_to = (isset($_GET['pay_end_date']) && $isValidDateAjax($_GET['pay_end_date'])) ? $_GET['pay_end_date'] : '';
+
+        if ($setor_type === 'dokter') {
+            $colSetorCond = "(b.sudah_setor_dokter = 0 OR b.sudah_setor_dokter IS NULL)";
+            $itemCond = "(LOWER(ba.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba.nama_tiket) LIKE '%dokter%' OR LOWER(ba.nama_tiket) LIKE '%medis%' OR LOWER(ba.nama_tiket) LIKE '%sehat%')";
+        } else {
+            $colSetorCond = "(b.sudah_setor = 0 OR b.sudah_setor IS NULL)";
+            $itemCond = "LOWER(ba.nama_tiket) LIKE '%pbpjwa%'";
+        }
+
+        $dateCond = "";
+        $dateParams = [];
+        if ($pay_from !== '') {
+            $dateCond .= " AND DATE(b.tanggal_bayar) >= ?";
+            $dateParams[] = $pay_from;
+        }
+        if ($pay_to !== '') {
+            $dateCond .= " AND DATE(b.tanggal_bayar) <= ?";
+            $dateParams[] = $pay_to;
+        }
+
+        // 1. Ringkasan belum setor per jalur
+        $sqlSummaryJalur = "
+            SELECT j.id, j.nama_jalur,
+                   COUNT(DISTINCT agg.booking_id) AS jumlah_transaksi,
+                   COALESCE(SUM(agg.nominal), 0) AS total_nominal
+            FROM jalur_wisata j
+            LEFT JOIN (
+                SELECT b.id AS booking_id, b.jalur_id, SUM(ba.subtotal) AS nominal
+                FROM bookings b
+                JOIN booking_addons ba ON ba.booking_id = b.id
+                WHERE b.status_pembayaran = 'Paid'
+                  AND $colSetorCond
+                  AND $itemCond
+                  $dateCond
+                GROUP BY b.id, b.jalur_id
+                HAVING SUM(ba.subtotal) > 0
+            ) agg ON agg.jalur_id = j.id
+            GROUP BY j.id, j.nama_jalur
+            ORDER BY j.nama_jalur ASC
+        ";
+        $stmtSumJalur = $conn->prepare($sqlSummaryJalur);
+        $stmtSumJalur->execute($dateParams);
+        $jalurSummary = [];
+        foreach ($stmtSumJalur->fetchAll(PDO::FETCH_ASSOC) as $jr) {
+            $jalurSummary[] = [
+                'id' => (int)$jr['id'],
+                'nama_jalur' => $jr['nama_jalur'],
+                'jumlah_transaksi' => (int)$jr['jumlah_transaksi'],
+                'total_nominal' => (float)$jr['total_nominal'],
+            ];
+        }
+        $stmtSumJalur->closeCursor();
+
+        // Jika jalur_id belum dipilih, pilih otomatis jalur pertama yang punya tagihan belum setor (jika ada)
+        $selectedJalurId = $req_jalur_id;
+        if ($selectedJalurId <= 0 && !empty($jalurSummary)) {
+            foreach ($jalurSummary as $js) {
+                if ($js['jumlah_transaksi'] > 0) {
+                    $selectedJalurId = $js['id'];
+                    break;
+                }
+            }
+            if ($selectedJalurId <= 0) {
+                $selectedJalurId = $jalurSummary[0]['id'];
+            }
+        }
+
+        // 2. Ambil daftar transaksi belum setor untuk jalur terpilih
+        $items = [];
+        if ($selectedJalurId > 0) {
+            $sqlItems = "
+                SELECT b.id, b.kode_booking, b.tanggal_bayar, b.tanggal_masuk,
+                       SUM(ba.subtotal) AS nominal,
+                       GROUP_CONCAT(CONCAT(ba.nama_tiket, ' (x', ba.qty, ')') SEPARATOR ', ') AS rincian_item,
+                       (SELECT COUNT(*) FROM peserta p1 WHERE p1.booking_id = b.id) AS jumlah_peserta,
+                       (SELECT p2.nama_lengkap FROM peserta p2 WHERE p2.booking_id = b.id ORDER BY p2.is_ketua DESC, p2.id ASC LIMIT 1) AS nama_ketua
+                FROM bookings b
+                JOIN booking_addons ba ON ba.booking_id = b.id
+                WHERE b.status_pembayaran = 'Paid'
+                  AND b.jalur_id = ?
+                  AND $colSetorCond
+                  AND $itemCond
+                  $dateCond
+                GROUP BY b.id, b.kode_booking, b.tanggal_bayar, b.tanggal_masuk
+                HAVING SUM(ba.subtotal) > 0
+                ORDER BY b.tanggal_bayar ASC, b.id ASC
+            ";
+            $stmtItems = $conn->prepare($sqlItems);
+            $stmtItems->execute(array_merge([$selectedJalurId], $dateParams));
+            foreach ($stmtItems->fetchAll(PDO::FETCH_ASSOC) as $it) {
+                $items[] = [
+                    'id' => (int)$it['id'],
+                    'kode_booking' => $it['kode_booking'],
+                    'nama_ketua' => $it['nama_ketua'] ?: '-',
+                    'jumlah_peserta' => (int)$it['jumlah_peserta'],
+                    'tanggal_bayar' => !empty($it['tanggal_bayar']) ? date('d M Y H:i', strtotime($it['tanggal_bayar'])) : '-',
+                    'tanggal_masuk' => !empty($it['tanggal_masuk']) ? date('d M Y', strtotime($it['tanggal_masuk'])) : '-',
+                    'rincian_item' => $it['rincian_item'] ?: '-',
+                    'nominal' => (float)$it['nominal'],
+                ];
+            }
+            $stmtItems->closeCursor();
+        }
+
+        echo json_encode([
+            'status' => 'success',
+            'setor_type' => $setor_type,
+            'selected_jalur_id' => $selectedJalurId,
+            'jalur_summary' => $jalurSummary,
+            'items' => $items,
+        ]);
+    } catch (Exception $e) {
+        echo json_encode(['status' => 'error', 'message' => 'Gagal memuat data transaksi belum setor.']);
+    }
+    exit;
+}
+
+// Proses Tandai Sudah Setor Massal (PBPJWA ke Jalur / Cek Kesehatan ke Dokter) - Khusus Super Admin / Bendahara
 if (isset($_POST['bulk_setor']) && $canValidate) {
     $ids = isset($_POST['booking_ids']) && is_array($_POST['booking_ids']) ? array_map('intval', $_POST['booking_ids']) : [];
-    $ids = array_filter($ids, fn($v) => $v > 0);
+    $ids = array_values(array_unique(array_filter($ids, fn($v) => $v > 0)));
+    $setor_type = ($_POST['setor_type'] ?? 'pbpjwa') === 'dokter' ? 'dokter' : 'pbpjwa';
+    $setor_jalur_id = isset($_POST['setor_jalur_id']) ? (int)$_POST['setor_jalur_id'] : 0;
+
     if (!empty($ids)) {
-        $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        $stmt = $conn->prepare("UPDATE bookings SET sudah_setor = 1, tanggal_setor = COALESCE(tanggal_setor, NOW()) WHERE id IN ($placeholders) AND status_pembayaran = 'Paid'");
-        $stmt->execute(array_values($ids));
-        $_SESSION['success'] = $stmt->rowCount() . " data pembayaran berhasil ditandai Sudah Setor!";
+        try {
+            $conn->beginTransaction();
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $execParams = $ids;
+            $jalurFilterSql = '';
+            $namaJalurText = '';
+
+            if ($setor_jalur_id > 0) {
+                $jalurFilterSql = ' AND jalur_id = ?';
+                $execParams[] = $setor_jalur_id;
+                $stmtNmJ = $conn->prepare("SELECT nama_jalur FROM jalur_wisata WHERE id = ?");
+                $stmtNmJ->execute([$setor_jalur_id]);
+                $nmJ = $stmtNmJ->fetchColumn();
+                $stmtNmJ->closeCursor();
+                if ($nmJ) $namaJalurText = " ({$nmJ})";
+            }
+
+            if ($setor_type === 'dokter') {
+                $itemExistsSql = "EXISTS (SELECT 1 FROM booking_addons ba WHERE ba.booking_id = bookings.id AND (LOWER(ba.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba.nama_tiket) LIKE '%dokter%' OR LOWER(ba.nama_tiket) LIKE '%medis%' OR LOWER(ba.nama_tiket) LIKE '%sehat%'))";
+                $sumItemCond = "(LOWER(ba.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba.nama_tiket) LIKE '%dokter%' OR LOWER(ba.nama_tiket) LIKE '%medis%' OR LOWER(ba.nama_tiket) LIKE '%sehat%')";
+                $belumCond = "(sudah_setor_dokter = 0 OR sudah_setor_dokter IS NULL)";
+                $updateColSql = "sudah_setor_dokter = 1, tanggal_setor_dokter = COALESCE(tanggal_setor_dokter, NOW())";
+                $labelJenis = 'Cek Kesehatan (Dokter)';
+            } else {
+                $itemExistsSql = "EXISTS (SELECT 1 FROM booking_addons ba WHERE ba.booking_id = bookings.id AND LOWER(ba.nama_tiket) LIKE '%pbpjwa%')";
+                $sumItemCond = "LOWER(ba.nama_tiket) LIKE '%pbpjwa%'";
+                $belumCond = "(sudah_setor = 0 OR sudah_setor IS NULL)";
+                $updateColSql = "sudah_setor = 1, tanggal_setor = COALESCE(tanggal_setor, NOW())";
+                $labelJenis = 'PBPJWA (Admin Jalur)';
+            }
+
+            // Hitung nominal valid sebelum update agar info notifikasi akurat
+            $sqlNom = "
+                SELECT COALESCE(SUM(ba.subtotal), 0)
+                FROM bookings
+                JOIN booking_addons ba ON ba.booking_id = bookings.id
+                WHERE bookings.id IN ($placeholders)
+                  AND bookings.status_pembayaran = 'Paid'
+                  AND $belumCond
+                  AND $sumItemCond
+                  $jalurFilterSql
+            ";
+            $stmtNom = $conn->prepare($sqlNom);
+            $stmtNom->execute($execParams);
+            $nominalDisetor = (float)$stmtNom->fetchColumn();
+            $stmtNom->closeCursor();
+
+            $sqlUpd = "
+                UPDATE bookings
+                SET $updateColSql
+                WHERE id IN ($placeholders)
+                  AND status_pembayaran = 'Paid'
+                  AND $belumCond
+                  AND $itemExistsSql
+                  $jalurFilterSql
+            ";
+            $stmt = $conn->prepare($sqlUpd);
+            $stmt->execute($execParams);
+            $affected = $stmt->rowCount();
+            $conn->commit();
+
+            if ($affected > 0) {
+                $rpStr = number_format($nominalDisetor, 0, ',', '.');
+                $_SESSION['success'] = "{$affected} transaksi{$namaJalurText} (Total Rp {$rpStr}) berhasil ditandai Sudah Setor {$labelJenis}!";
+            } else {
+                $_SESSION['error'] = "Tidak ada transaksi yang diperbarui (mungkin sudah disetor sebelumnya atau tidak memiliki item {$labelJenis}).";
+            }
+        } catch (Exception $e) {
+            if ($conn->inTransaction()) $conn->rollBack();
+            $_SESSION['error'] = "Terjadi kesalahan saat memproses setoran massal. Silakan coba lagi.";
+        }
     } else {
         $_SESSION['error'] = "Pilih minimal satu data pembayaran (Paid) terlebih dahulu.";
     }
@@ -361,9 +564,13 @@ $pay_start_date = ($canValidate && isset($_GET['pay_start_date']) && $isValidDat
 $pay_end_date = ($canValidate && isset($_GET['pay_end_date']) && $isValidDate($_GET['pay_end_date'])) ? $_GET['pay_end_date'] : '';
 $filter_status = isset($_GET['status_kunjungan']) ? $_GET['status_kunjungan'] : '';
 $filter_bayar = isset($_GET['status_pembayaran']) ? $_GET['status_pembayaran'] : '';
-$filter_setor = ($canValidate && isset($_GET['status_setor']) && in_array($_GET['status_setor'], ['0', '1'], true)) ? $_GET['status_setor'] : '';
+$allowedSetorFilters = $canValidate ? ['0', '1', 'pbpjwa_1', 'pbpjwa_0', 'dokter_1', 'dokter_0'] : ['pbpjwa_1', 'pbpjwa_0'];
+$filter_setor = (isset($_GET['status_setor']) && in_array($_GET['status_setor'], $allowedSetorFilters, true)) ? $_GET['status_setor'] : '';
 $search_kode = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
-$currentQueryString = $_SERVER['QUERY_STRING'] ?? '';
+$qsParams = [];
+parse_str($_SERVER['QUERY_STRING'] ?? '', $qsParams);
+unset($qsParams['open_setor']);
+$currentQueryString = http_build_query($qsParams);
 
 $whereClause = "WHERE 1=1";
 $params = [];
@@ -404,9 +611,14 @@ if (!empty($filter_bayar)) {
     $whereClause .= " AND b.status_pembayaran = ?";
     $params[] = $filter_bayar;
 }
-if ($filter_setor !== '') {
-    $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor = ?";
-    $params[] = (int)$filter_setor;
+if ($filter_setor === '1' || $filter_setor === 'pbpjwa_1') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor = 1 AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND LOWER(ba_s.nama_tiket) LIKE '%pbpjwa%')";
+} elseif ($filter_setor === '0' || $filter_setor === 'pbpjwa_0') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND (b.sudah_setor = 0 OR b.sudah_setor IS NULL) AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND LOWER(ba_s.nama_tiket) LIKE '%pbpjwa%')";
+} elseif ($filter_setor === 'dokter_1') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND b.sudah_setor_dokter = 1 AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND (LOWER(ba_s.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba_s.nama_tiket) LIKE '%dokter%' OR LOWER(ba_s.nama_tiket) LIKE '%medis%' OR LOWER(ba_s.nama_tiket) LIKE '%sehat%'))";
+} elseif ($filter_setor === 'dokter_0') {
+    $whereClause .= " AND b.status_pembayaran = 'Paid' AND (b.sudah_setor_dokter = 0 OR b.sudah_setor_dokter IS NULL) AND EXISTS (SELECT 1 FROM booking_addons ba_s WHERE ba_s.booking_id = b.id AND (LOWER(ba_s.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba_s.nama_tiket) LIKE '%dokter%' OR LOWER(ba_s.nama_tiket) LIKE '%medis%' OR LOWER(ba_s.nama_tiket) LIKE '%sehat%'))";
 }
 if ($search_kode !== '') {
     $like = '%' . $search_kode . '%';
@@ -463,79 +675,115 @@ usort($kolomAddons, function($a, $b) {
     return $ra === $rb ? strcasecmp($a, $b) : $ra - $rb;
 });
 
-// Lengkapi tiap booking dengan nominal Tiket Masuk & peta item untuk splitting
+// Lengkapi tiap booking dengan nominal Tiket Masuk, PBPJWA, Cek Kesehatan & peta item untuk splitting
 foreach ($bookings as &$bk) {
     $bid = (int)$bk['id'];
     $addonsRow = $bookingAddonsMap[$bid] ?? [];
     $sumAddons = 0.0;
-    foreach ($addonsRow as $adInfo) {
-        $sumAddons += $adInfo['subtotal'];
+    $sumPbpjwa = 0.0;
+    $sumDokter = 0.0;
+    foreach ($addonsRow as $adNama => $adInfo) {
+        $subVal = (float)$adInfo['subtotal'];
+        $sumAddons += $subVal;
+        $cat = getItemSetorCategory($adNama);
+        if ($cat === 'pbpjwa') $sumPbpjwa += $subVal;
+        elseif ($cat === 'dokter') $sumDokter += $subVal;
     }
     $bk['tiket_masuk'] = (float)$bk['total_pembayaran'] - $sumAddons;
     $bk['addons_map'] = $addonsRow;
+    $bk['pbpjwa_subtotal'] = $sumPbpjwa;
+    $bk['dokter_subtotal'] = $sumDokter;
 }
 unset($bk);
 
-// Hitung ringkasan setoran & split per item untuk Bendahara / Super Admin
+// Hitung ringkasan setoran (PBPJWA ke Admin Jalur & Cek Kesehatan ke Dokter) & split per item
 $summaryPaidCount = 0;
-$summaryPaidTotal = 0;
-$summarySetorCount = 0;
-$summarySetorTotal = 0;
-$summaryBelumSetorCount = 0;
-$summaryBelumSetorTotal = 0;
+$summaryPaidTotal = 0.0;
+$summaryPbpjwaSetor = 0.0;
+$summaryPbpjwaBelum = 0.0;
+$summaryPbpjwaSetorCount = 0;
+$summaryPbpjwaBelumCount = 0;
+$summaryDokterSetor = 0.0;
+$summaryDokterBelum = 0.0;
+$summaryDokterSetorCount = 0;
+$summaryDokterBelumCount = 0;
+
 $splitItems = [
     '__tiket_masuk__' => [
         'label' => 'Tiket Masuk (WNI/WNA)',
+        'kategori' => 'lainnya',
+        'tujuan' => 'Kas / BTNGC',
         'qty' => 0,
         'total' => 0.0,
-        'sudah_setor' => 0.0,
-        'belum_setor' => 0.0,
+        'sudah_setor' => null,
+        'belum_setor' => null,
     ]
 ];
 foreach ($kolomAddons as $ka) {
+    $cat = getItemSetorCategory($ka);
+    $tujuan = 'Kas / Lainnya';
+    if ($cat === 'pbpjwa') $tujuan = 'Setor ke Admin Jalur';
+    elseif ($cat === 'dokter') $tujuan = 'Setor ke Dokter';
+    elseif (stripos($ka, 'PNBP') !== false) $tujuan = 'Kas Negara (PNBP)';
+    elseif (stripos($ka, 'Asuransi') !== false) $tujuan = 'Pihak Asuransi';
+
     $splitItems[$ka] = [
         'label' => $ka,
+        'kategori' => $cat,
+        'tujuan' => $tujuan,
         'qty' => 0,
         'total' => 0.0,
-        'sudah_setor' => 0.0,
-        'belum_setor' => 0.0,
+        'sudah_setor' => ($cat === 'pbpjwa' || $cat === 'dokter') ? 0.0 : null,
+        'belum_setor' => ($cat === 'pbpjwa' || $cat === 'dokter') ? 0.0 : null,
     ];
 }
 
-if ($canValidate) {
+if ($canValidate || $isAdminJalur) {
     foreach ($bookings as $bk) {
         if ($bk['status_pembayaran'] === 'Paid') {
             $amt = (float)$bk['total_pembayaran'];
-            $isSetor = !empty($bk['sudah_setor']);
+            $isSetorPbpjwa = !empty($bk['sudah_setor']);
+            $isSetorDokter = !empty($bk['sudah_setor_dokter']);
             $summaryPaidCount++;
             $summaryPaidTotal += $amt;
-            if ($isSetor) {
-                $summarySetorCount++;
-                $summarySetorTotal += $amt;
-            } else {
-                $summaryBelumSetorCount++;
-                $summaryBelumSetorTotal += $amt;
+
+            if ($bk['pbpjwa_subtotal'] > 0) {
+                if ($isSetorPbpjwa) {
+                    $summaryPbpjwaSetor += $bk['pbpjwa_subtotal'];
+                    $summaryPbpjwaSetorCount++;
+                } else {
+                    $summaryPbpjwaBelum += $bk['pbpjwa_subtotal'];
+                    $summaryPbpjwaBelumCount++;
+                }
+            }
+
+            if ($bk['dokter_subtotal'] > 0) {
+                if ($isSetorDokter) {
+                    $summaryDokterSetor += $bk['dokter_subtotal'];
+                    $summaryDokterSetorCount++;
+                } else {
+                    $summaryDokterBelum += $bk['dokter_subtotal'];
+                    $summaryDokterBelumCount++;
+                }
             }
 
             // Akumulasi Tiket Masuk
             $tm = (float)$bk['tiket_masuk'];
             $splitItems['__tiket_masuk__']['qty'] += (int)$bk['jumlah_peserta'];
             $splitItems['__tiket_masuk__']['total'] += $tm;
-            if ($isSetor) {
-                $splitItems['__tiket_masuk__']['sudah_setor'] += $tm;
-            } else {
-                $splitItems['__tiket_masuk__']['belum_setor'] += $tm;
-            }
 
             // Akumulasi per item Add-on
             foreach ($bk['addons_map'] as $namaItem => $infoItem) {
                 $sub = (float)$infoItem['subtotal'];
+                $cat = $splitItems[$namaItem]['kategori'];
                 $splitItems[$namaItem]['qty'] += (int)$infoItem['qty'];
                 $splitItems[$namaItem]['total'] += $sub;
-                if ($isSetor) {
-                    $splitItems[$namaItem]['sudah_setor'] += $sub;
-                } else {
-                    $splitItems[$namaItem]['belum_setor'] += $sub;
+                if ($cat === 'pbpjwa') {
+                    if ($isSetorPbpjwa) $splitItems[$namaItem]['sudah_setor'] += $sub;
+                    else $splitItems[$namaItem]['belum_setor'] += $sub;
+                } elseif ($cat === 'dokter') {
+                    if ($isSetorDokter) $splitItems[$namaItem]['sudah_setor'] += $sub;
+                    else $splitItems[$namaItem]['belum_setor'] += $sub;
                 }
             }
         }
@@ -637,10 +885,21 @@ if ($canValidate) {
             </div>
             <div>
                 <label class="small fw-bold text-success mb-1">Status Setor:</label>
-                <select name="status_setor" class="form-select form-select-sm border-success" style="min-width: 140px;">
+                <select name="status_setor" class="form-select form-select-sm border-success" style="min-width: 195px;">
                     <option value="">Semua Setoran</option>
-                    <option value="1" <?= ($filter_setor === '1') ? 'selected' : '' ?>>Sudah Setor</option>
-                    <option value="0" <?= ($filter_setor === '0') ? 'selected' : '' ?>>Belum Setor</option>
+                    <option value="pbpjwa_1" <?= ($filter_setor === 'pbpjwa_1' || $filter_setor === '1') ? 'selected' : '' ?>>PBPJWA (Jalur): Sudah Setor</option>
+                    <option value="pbpjwa_0" <?= ($filter_setor === 'pbpjwa_0' || $filter_setor === '0') ? 'selected' : '' ?>>PBPJWA (Jalur): Belum Setor</option>
+                    <option value="dokter_1" <?= ($filter_setor === 'dokter_1') ? 'selected' : '' ?>>Kesehatan (Dokter): Sudah Setor</option>
+                    <option value="dokter_0" <?= ($filter_setor === 'dokter_0') ? 'selected' : '' ?>>Kesehatan (Dokter): Belum Setor</option>
+                </select>
+            </div>
+            <?php else: ?>
+            <div>
+                <label class="small fw-bold text-success mb-1">Status Setor PBPJWA:</label>
+                <select name="status_setor" class="form-select form-select-sm border-success" style="min-width: 185px;">
+                    <option value="">Semua Setoran PBPJWA</option>
+                    <option value="pbpjwa_1" <?= ($filter_setor === 'pbpjwa_1') ? 'selected' : '' ?>>Sudah Disetor Bendahara</option>
+                    <option value="pbpjwa_0" <?= ($filter_setor === 'pbpjwa_0') ? 'selected' : '' ?>>Belum Disetor Bendahara</option>
                 </select>
             </div>
             <?php endif; ?>
@@ -685,8 +944,14 @@ if ($canValidate) {
                     <i class="fas fa-check-square"></i> Cetak Terpilih
                 </button>
                 <?php if($canValidate): ?>
-                <button type="button" class="btn btn-sm btn-outline-success fw-bold px-3" onclick="setorTerpilih()">
-                    <i class="fas fa-hand-holding-usd"></i> Tandai Sudah Setor
+                <button type="button" class="btn btn-sm btn-success fw-bold px-3 shadow-sm" onclick="openSetorModal('pbpjwa')">
+                    <i class="fas fa-hand-holding-usd me-1"></i> Proses Setor (Per Jalur)
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-success fw-bold px-3" onclick="setorTerpilih('pbpjwa')" title="Setor manual dari baris yang dicentang di tabel">
+                    <i class="fas fa-route"></i> Setor PBPJWA Terpilih
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-info fw-bold px-3" onclick="setorTerpilih('dokter')" title="Setor manual dari baris yang dicentang di tabel">
+                    <i class="fas fa-user-md"></i> Setor Dokter Terpilih
                 </button>
                 <?php endif; ?>
             </div>
@@ -695,8 +960,8 @@ if ($canValidate) {
 
     <?php if($canValidate): ?>
     <div class="row g-3 mb-3">
-        <div class="col-md-4">
-            <div class="card border-0 shadow-sm bg-white">
+        <div class="col-lg-4">
+            <div class="card border-0 shadow-sm bg-white h-100">
                 <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
                     <div>
                         <small class="text-muted fw-bold d-block">Total Lunas (Sesuai Filter)</small>
@@ -706,25 +971,43 @@ if ($canValidate) {
                 </div>
             </div>
         </div>
-        <div class="col-md-4">
-            <div class="card border-0 shadow-sm bg-white">
-                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
-                    <div>
-                        <small class="text-muted fw-bold d-block">Sudah Setor</small>
-                        <strong class="fs-5 text-success" id="sumSetorTotal">Rp <?= number_format($summarySetorTotal, 0, ',', '.') ?></strong>
+        <div class="col-lg-4">
+            <div class="card border-0 shadow-sm bg-white h-100 border-start border-4 border-success">
+                <div class="card-body py-2 px-3">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <small class="text-success fw-bold"><i class="fas fa-route me-1"></i> Setor PBPJWA (ke Admin Jalur)</small>
+                        <button type="button" class="btn btn-xs btn-success py-0 px-2 rounded-pill" style="font-size: 0.7rem;" onclick="openSetorModal('pbpjwa')">
+                            <i class="fas fa-bolt me-1"></i>Setor Per Jalur
+                        </button>
                     </div>
-                    <span class="badge bg-success rounded-pill px-3 py-2" id="sumSetorCount"><?= $summarySetorCount ?> Transaksi</span>
+                    <div class="d-flex justify-content-between align-items-center small">
+                        <span class="text-muted">Sudah Setor (<span id="sumPbpjwaSetorCount"><?= $summaryPbpjwaSetorCount ?></span>):</span>
+                        <strong class="text-success" id="sumPbpjwaSetor">Rp <?= number_format($summaryPbpjwaSetor, 0, ',', '.') ?></strong>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center small">
+                        <span class="text-muted">Belum Setor (<span id="sumPbpjwaBelumCount"><?= $summaryPbpjwaBelumCount ?></span>):</span>
+                        <strong class="text-warning" id="sumPbpjwaBelum">Rp <?= number_format($summaryPbpjwaBelum, 0, ',', '.') ?></strong>
+                    </div>
                 </div>
             </div>
         </div>
-        <div class="col-md-4">
-            <div class="card border-0 shadow-sm bg-white">
-                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
-                    <div>
-                        <small class="text-muted fw-bold d-block">Belum Setor</small>
-                        <strong class="fs-5 text-warning" id="sumBelumSetorTotal">Rp <?= number_format($summaryBelumSetorTotal, 0, ',', '.') ?></strong>
+        <div class="col-lg-4">
+            <div class="card border-0 shadow-sm bg-white h-100 border-start border-4 border-info">
+                <div class="card-body py-2 px-3">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <small class="text-info fw-bold"><i class="fas fa-user-md me-1"></i> Setor Cek Kesehatan (ke Dokter)</small>
+                        <button type="button" class="btn btn-xs btn-info text-white py-0 px-2 rounded-pill" style="font-size: 0.7rem;" onclick="openSetorModal('dokter')">
+                            <i class="fas fa-bolt me-1"></i>Setor Per Jalur
+                        </button>
                     </div>
-                    <span class="badge bg-warning text-dark rounded-pill px-3 py-2" id="sumBelumSetorCount"><?= $summaryBelumSetorCount ?> Transaksi</span>
+                    <div class="d-flex justify-content-between align-items-center small">
+                        <span class="text-muted">Sudah Setor (<span id="sumDokterSetorCount"><?= $summaryDokterSetorCount ?></span>):</span>
+                        <strong class="text-success" id="sumDokterSetor">Rp <?= number_format($summaryDokterSetor, 0, ',', '.') ?></strong>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center small">
+                        <span class="text-muted">Belum Setor (<span id="sumDokterBelumCount"><?= $summaryDokterBelumCount ?></span>):</span>
+                        <strong class="text-warning" id="sumDokterBelum">Rp <?= number_format($summaryDokterBelum, 0, ',', '.') ?></strong>
+                    </div>
                 </div>
             </div>
         </div>
@@ -747,36 +1030,87 @@ if ($canValidate) {
                         <thead class="table-light">
                             <tr>
                                 <th class="ps-3">Item Pembayaran / Pos Split</th>
-                                <th class="text-center" style="width: 110px;">Total Qty</th>
-                                <th class="text-end" style="width: 180px;">Total Lunas (Rp)</th>
-                                <th class="text-end text-success" style="width: 180px;">Sudah Setor (Rp)</th>
-                                <th class="text-end text-warning pe-3" style="width: 180px;">Belum Setor (Rp)</th>
+                                <th style="width: 190px;">Tujuan Split</th>
+                                <th class="text-center" style="width: 100px;">Total Qty</th>
+                                <th class="text-end" style="width: 170px;">Total Lunas (Rp)</th>
+                                <th class="text-end text-success" style="width: 170px;">Sudah Setor (Rp)</th>
+                                <th class="text-end text-warning pe-3" style="width: 170px;">Belum Setor (Rp)</th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php foreach ($splitItems as $itemKey => $itemData): ?>
                                 <?php if ($itemKey !== '__tiket_masuk__' && $itemData['total'] <= 0) continue; ?>
-                                <tr data-split-key="<?= htmlspecialchars($itemKey) ?>">
+                                <tr data-split-key="<?= htmlspecialchars($itemKey) ?>" data-split-cat="<?= htmlspecialchars($itemData['kategori']) ?>">
                                     <td class="ps-3 fw-bold text-dark">
-                                        <i class="fas <?= $itemKey === '__tiket_masuk__' ? 'fa-ticket-alt text-primary' : 'fa-tag text-success' ?> me-1"></i>
+                                        <i class="fas <?= $itemKey === '__tiket_masuk__' ? 'fa-ticket-alt text-primary' : ($itemData['kategori'] === 'pbpjwa' ? 'fa-route text-success' : ($itemData['kategori'] === 'dokter' ? 'fa-user-md text-info' : 'fa-tag text-secondary')) ?> me-1"></i>
                                         <?= htmlspecialchars($itemData['label']) ?>
+                                    </td>
+                                    <td>
+                                        <?php if ($itemData['kategori'] === 'pbpjwa'): ?>
+                                            <span class="badge bg-success-subtle text-success border border-success-subtle"><i class="fas fa-route me-1"></i>Setor ke Admin Jalur</span>
+                                        <?php elseif ($itemData['kategori'] === 'dokter'): ?>
+                                            <span class="badge bg-info-subtle text-info border border-info-subtle"><i class="fas fa-user-md me-1"></i>Setor ke Dokter</span>
+                                        <?php else: ?>
+                                            <span class="badge bg-light text-secondary border"><?= htmlspecialchars($itemData['tujuan']) ?></span>
+                                        <?php endif; ?>
                                     </td>
                                     <td class="text-center"><?= number_format($itemData['qty'], 0, ',', '.') ?></td>
                                     <td class="text-end fw-bold">Rp <?= number_format($itemData['total'], 0, ',', '.') ?></td>
-                                    <td class="text-end fw-bold text-success split-setor">Rp <?= number_format($itemData['sudah_setor'], 0, ',', '.') ?></td>
-                                    <td class="text-end fw-bold text-warning pe-3 split-belum">Rp <?= number_format($itemData['belum_setor'], 0, ',', '.') ?></td>
+                                    <td class="text-end fw-bold text-success split-setor">
+                                        <?= $itemData['sudah_setor'] !== null ? ('Rp ' . number_format($itemData['sudah_setor'], 0, ',', '.')) : '<span class="text-muted fw-normal">-</span>' ?>
+                                    </td>
+                                    <td class="text-end fw-bold text-warning pe-3 split-belum">
+                                        <?= $itemData['belum_setor'] !== null ? ('Rp ' . number_format($itemData['belum_setor'], 0, ',', '.')) : '<span class="text-muted fw-normal">-</span>' ?>
+                                    </td>
                                 </tr>
                             <?php endforeach; ?>
                         </tbody>
                         <tfoot class="table-light fw-bold">
                             <tr>
-                                <td class="ps-3" colspan="2">TOTAL UANG MASUK (PAID)</td>
+                                <td class="ps-3" colspan="3">TOTAL UANG MASUK (PAID) &amp; TOTAL SETORAN JALUR + DOKTER</td>
                                 <td class="text-end text-primary" id="splitGrandTotal">Rp <?= number_format($summaryPaidTotal, 0, ',', '.') ?></td>
-                                <td class="text-end text-success" id="splitGrandSetor">Rp <?= number_format($summarySetorTotal, 0, ',', '.') ?></td>
-                                <td class="text-end text-warning pe-3" id="splitGrandBelum">Rp <?= number_format($summaryBelumSetorTotal, 0, ',', '.') ?></td>
+                                <td class="text-end text-success" id="splitGrandSetor">Rp <?= number_format($summaryPbpjwaSetor + $summaryDokterSetor, 0, ',', '.') ?></td>
+                                <td class="text-end text-warning pe-3" id="splitGrandBelum">Rp <?= number_format($summaryPbpjwaBelum + $summaryDokterBelum, 0, ',', '.') ?></td>
                             </tr>
                         </tfoot>
                     </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    <?php else: ?>
+    <!-- Ringkasan Dana PBPJWA Khusus Admin Jalur -->
+    <div class="row g-3 mb-3">
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm bg-white border-start border-4 border-primary">
+                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
+                    <div>
+                        <small class="text-muted fw-bold d-block">Total Dana PBPJWA (Sesuai Filter)</small>
+                        <strong class="fs-5 text-primary">Rp <?= number_format($summaryPbpjwaSetor + $summaryPbpjwaBelum, 0, ',', '.') ?></strong>
+                    </div>
+                    <span class="badge bg-primary rounded-pill px-3 py-2"><?= $summaryPbpjwaSetorCount + $summaryPbpjwaBelumCount ?> Transaksi</span>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm bg-white border-start border-4 border-success">
+                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
+                    <div>
+                        <small class="text-muted fw-bold d-block">PBPJWA Sudah Disetor Bendahara</small>
+                        <strong class="fs-5 text-success">Rp <?= number_format($summaryPbpjwaSetor, 0, ',', '.') ?></strong>
+                    </div>
+                    <span class="badge bg-success rounded-pill px-3 py-2"><?= $summaryPbpjwaSetorCount ?> Transaksi</span>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm bg-white border-start border-4 border-warning">
+                <div class="card-body py-2 px-3 d-flex justify-content-between align-items-center">
+                    <div>
+                        <small class="text-muted fw-bold d-block">PBPJWA Belum Disetor Bendahara</small>
+                        <strong class="fs-5 text-warning">Rp <?= number_format($summaryPbpjwaBelum, 0, ',', '.') ?></strong>
+                    </div>
+                    <span class="badge bg-warning text-dark rounded-pill px-3 py-2"><?= $summaryPbpjwaBelumCount ?> Transaksi</span>
                 </div>
             </div>
         </div>
@@ -796,11 +1130,13 @@ if ($canValidate) {
                             <th>Kode Booking</th>
                             <th>Jalur & Tanggal</th>
                             <th>Total Peserta</th>
-                            <th>Tagihan (Rp)</th>
+                            <th><?= $isAdminJalur ? 'Dana PBPJWA (Rp)' : 'Tagihan (Rp)' ?></th>
                             <th>Status Kunjungan</th>
                             <th>Status &amp; Tgl Bayar</th>
                             <?php if($canValidate): ?>
-                            <th class="text-center">Sudah Setor</th>
+                            <th class="text-center" style="min-width: 215px;">Status Setor (Jalur &amp; Dokter)</th>
+                            <?php else: ?>
+                            <th class="text-center">Setor PBPJWA</th>
                             <?php endif; ?>
                             <th class="pe-4">Aksi / Bukti</th>
                         </tr>
@@ -823,15 +1159,30 @@ if ($canValidate) {
                             </td>
                             <td><?= $b['jumlah_peserta'] ?> Orang</td>
                             <td>
-                                <div class="fw-bold text-dark">Rp <?= number_format($b['total_pembayaran'], 0, ',', '.') ?></div>
-                                <div class="text-muted" style="font-size: 0.75rem; line-height: 1.35;">
-                                    <?php if ($b['tiket_masuk'] > 0): ?>
-                                        <div>&bull; Tiket Masuk: <span class="text-dark">Rp <?= number_format($b['tiket_masuk'], 0, ',', '.') ?></span></div>
+                                <?php if ($isAdminJalur): ?>
+                                    <?php if ($b['pbpjwa_subtotal'] > 0): ?>
+                                        <div class="fw-bold text-success">Rp <?= number_format($b['pbpjwa_subtotal'], 0, ',', '.') ?></div>
+                                        <div class="text-muted" style="font-size: 0.75rem; line-height: 1.35;">
+                                            <?php foreach ($b['addons_map'] as $adNama => $adInfo): ?>
+                                                <?php if (getItemSetorCategory($adNama) === 'pbpjwa'): ?>
+                                                    <div>&bull; <?= htmlspecialchars($adNama) ?> (x<?= (int)$adInfo['qty'] ?>)</div>
+                                                <?php endif; ?>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    <?php else: ?>
+                                        <span class="text-muted small">Rp 0</span>
                                     <?php endif; ?>
-                                    <?php foreach ($b['addons_map'] as $adNama => $adInfo): ?>
-                                        <div>&bull; <?= htmlspecialchars($adNama) ?> (x<?= (int)$adInfo['qty'] ?>): <span class="text-dark">Rp <?= number_format($adInfo['subtotal'], 0, ',', '.') ?></span></div>
-                                    <?php endforeach; ?>
-                                </div>
+                                <?php else: ?>
+                                    <div class="fw-bold text-dark">Rp <?= number_format($b['total_pembayaran'], 0, ',', '.') ?></div>
+                                    <div class="text-muted" style="font-size: 0.75rem; line-height: 1.35;">
+                                        <?php if ($b['tiket_masuk'] > 0): ?>
+                                            <div>&bull; Tiket Masuk: <span class="text-dark">Rp <?= number_format($b['tiket_masuk'], 0, ',', '.') ?></span></div>
+                                        <?php endif; ?>
+                                        <?php foreach ($b['addons_map'] as $adNama => $adInfo): ?>
+                                            <div>&bull; <?= htmlspecialchars($adNama) ?> (x<?= (int)$adInfo['qty'] ?>): <span class="text-dark">Rp <?= number_format($adInfo['subtotal'], 0, ',', '.') ?></span></div>
+                                        <?php endforeach; ?>
+                                    </div>
+                                <?php endif; ?>
                             </td>
                             <td>
                                 <?php if($b['status_kunjungan'] === 'Booking'): ?>
@@ -857,32 +1208,97 @@ if ($canValidate) {
                                 <?php endif; ?>
                             </td>
                             <?php if($canValidate): ?>
-                            <td class="text-center">
+                            <td>
                                 <?php if($b['status_pembayaran'] === 'Paid'): ?>
                                     <?php
-                                    $isSetor = !empty($b['sudah_setor']);
-                                    $rowBreakdown = ['__tiket_masuk__' => (float)$b['tiket_masuk']];
+                                    $isSetorPbpjwa = !empty($b['sudah_setor']);
+                                    $isSetorDokter = !empty($b['sudah_setor_dokter']);
+                                    $pbpjwaBreakdown = [];
+                                    $dokterBreakdown = [];
                                     foreach ($b['addons_map'] as $adNama => $adInfo) {
-                                        $rowBreakdown[$adNama] = (float)$adInfo['subtotal'];
+                                        $catItem = getItemSetorCategory($adNama);
+                                        if ($catItem === 'pbpjwa') $pbpjwaBreakdown[$adNama] = (float)$adInfo['subtotal'];
+                                        elseif ($catItem === 'dokter') $dokterBreakdown[$adNama] = (float)$adInfo['subtotal'];
                                     }
                                     ?>
-                                    <div class="d-inline-flex flex-column align-items-center">
-                                        <div class="form-check form-switch d-flex align-items-center justify-content-center m-0">
-                                            <input class="form-check-input setor-checkbox" type="checkbox" role="switch"
-                                                id="setorCheck<?= $b['id'] ?>"
-                                                data-id="<?= $b['id'] ?>"
-                                                data-amount="<?= (float)$b['total_pembayaran'] ?>"
-                                                data-breakdown='<?= htmlspecialchars(json_encode($rowBreakdown), ENT_QUOTES, 'UTF-8') ?>'
-                                                <?= $isSetor ? 'checked' : '' ?>
-                                                style="cursor: pointer; width: 2.4em; height: 1.25em;">
+                                    <?php if ($b['pbpjwa_subtotal'] > 0 || $b['dokter_subtotal'] > 0): ?>
+                                    <div class="d-flex flex-column gap-2" style="min-width: 195px;">
+                                        <?php if ($b['pbpjwa_subtotal'] > 0): ?>
+                                        <div class="border rounded px-2 py-1 bg-white">
+                                            <div class="d-flex justify-content-between align-items-center gap-2">
+                                                <div class="text-start">
+                                                    <div class="fw-bold text-success" style="font-size: 0.72rem;"><i class="fas fa-route"></i> PBPJWA (Jalur)</div>
+                                                    <div class="text-dark fw-semibold" style="font-size: 0.74rem;">Rp <?= number_format($b['pbpjwa_subtotal'], 0, ',', '.') ?></div>
+                                                </div>
+                                                <div class="d-flex flex-column align-items-end">
+                                                    <div class="form-check form-switch m-0">
+                                                        <input class="form-check-input setor-checkbox" type="checkbox" role="switch"
+                                                            id="setorCheck_pbpjwa_<?= $b['id'] ?>"
+                                                            data-type="pbpjwa"
+                                                            data-id="<?= $b['id'] ?>"
+                                                            data-amount="<?= (float)$b['pbpjwa_subtotal'] ?>"
+                                                            data-breakdown='<?= htmlspecialchars(json_encode($pbpjwaBreakdown), ENT_QUOTES, 'UTF-8') ?>'
+                                                            <?= $isSetorPbpjwa ? 'checked' : '' ?>
+                                                            style="cursor: pointer; width: 2.2em; height: 1.15em;">
+                                                    </div>
+                                                    <span id="setorLabel_pbpjwa_<?= $b['id'] ?>" class="badge mt-1 <?= $isSetorPbpjwa ? 'bg-success' : 'bg-secondary' ?>" style="font-size: 0.65rem;">
+                                                        <?= $isSetorPbpjwa ? 'Sudah' : 'Belum' ?>
+                                                    </span>
+                                                </div>
+                                            </div>
+                                            <small id="setorTime_pbpjwa_<?= $b['id'] ?>" class="text-muted d-block text-end" style="font-size: 0.65rem;">
+                                                <?= ($isSetorPbpjwa && !empty($b['tanggal_setor'])) ? date('d M Y H:i', strtotime($b['tanggal_setor'])) : '' ?>
+                                            </small>
                                         </div>
-                                        <span id="setorLabel<?= $b['id'] ?>" class="badge mt-1 <?= $isSetor ? 'bg-success' : 'bg-secondary' ?>">
-                                            <?= $isSetor ? 'Sudah Setor' : 'Belum Setor' ?>
-                                        </span>
-                                        <small id="setorTime<?= $b['id'] ?>" class="text-muted" style="font-size: 0.7rem;">
-                                            <?= ($isSetor && !empty($b['tanggal_setor'])) ? date('d M Y H:i', strtotime($b['tanggal_setor'])) : '' ?>
-                                        </small>
+                                        <?php endif; ?>
+
+                                        <?php if ($b['dokter_subtotal'] > 0): ?>
+                                        <div class="border rounded px-2 py-1 bg-white">
+                                            <div class="d-flex justify-content-between align-items-center gap-2">
+                                                <div class="text-start">
+                                                    <div class="fw-bold text-info" style="font-size: 0.72rem;"><i class="fas fa-user-md"></i> Kesehatan (Dokter)</div>
+                                                    <div class="text-dark fw-semibold" style="font-size: 0.74rem;">Rp <?= number_format($b['dokter_subtotal'], 0, ',', '.') ?></div>
+                                                </div>
+                                                <div class="d-flex flex-column align-items-end">
+                                                    <div class="form-check form-switch m-0">
+                                                        <input class="form-check-input setor-checkbox" type="checkbox" role="switch"
+                                                            id="setorCheck_dokter_<?= $b['id'] ?>"
+                                                            data-type="dokter"
+                                                            data-id="<?= $b['id'] ?>"
+                                                            data-amount="<?= (float)$b['dokter_subtotal'] ?>"
+                                                            data-breakdown='<?= htmlspecialchars(json_encode($dokterBreakdown), ENT_QUOTES, 'UTF-8') ?>'
+                                                            <?= $isSetorDokter ? 'checked' : '' ?>
+                                                            style="cursor: pointer; width: 2.2em; height: 1.15em;">
+                                                    </div>
+                                                    <span id="setorLabel_dokter_<?= $b['id'] ?>" class="badge mt-1 <?= $isSetorDokter ? 'bg-info text-dark' : 'bg-secondary' ?>" style="font-size: 0.65rem;">
+                                                        <?= $isSetorDokter ? 'Sudah' : 'Belum' ?>
+                                                    </span>
+                                                </div>
+                                            </div>
+                                            <small id="setorTime_dokter_<?= $b['id'] ?>" class="text-muted d-block text-end" style="font-size: 0.65rem;">
+                                                <?= ($isSetorDokter && !empty($b['tanggal_setor_dokter'])) ? date('d M Y H:i', strtotime($b['tanggal_setor_dokter'])) : '' ?>
+                                            </small>
+                                        </div>
+                                        <?php endif; ?>
                                     </div>
+                                    <?php else: ?>
+                                        <div class="text-center"><span class="text-muted small">-</span></div>
+                                    <?php endif; ?>
+                                <?php else: ?>
+                                    <div class="text-center"><span class="text-muted small">-</span></div>
+                                <?php endif; ?>
+                            </td>
+                            <?php else: ?>
+                            <td class="text-center">
+                                <?php if($b['status_pembayaran'] === 'Paid' && $b['pbpjwa_subtotal'] > 0): ?>
+                                    <?php if(!empty($b['sudah_setor'])): ?>
+                                        <span class="badge bg-success"><i class="fas fa-check"></i> Sudah Disetor</span>
+                                        <?php if(!empty($b['tanggal_setor'])): ?>
+                                            <br><small class="text-muted" style="font-size: 0.7rem;"><?= date('d M Y H:i', strtotime($b['tanggal_setor'])) ?></small>
+                                        <?php endif; ?>
+                                    <?php else: ?>
+                                        <span class="badge bg-warning text-dark"><i class="fas fa-clock"></i> Belum Disetor</span>
+                                    <?php endif; ?>
                                 <?php else: ?>
                                     <span class="text-muted small">-</span>
                                 <?php endif; ?>
@@ -960,7 +1376,7 @@ if ($canValidate) {
                         <?php endforeach; ?>
                         
                         <?php if(empty($bookings)): ?>
-                            <tr><td colspan="<?= $canValidate ? 10 : 9 ?>" class="text-center py-5 text-muted">Belum ada data pendaftaran.</td></tr>
+                            <tr><td colspan="10" class="text-center py-5 text-muted">Belum ada data pendaftaran.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
@@ -1149,22 +1565,41 @@ if ($canValidate) {
                                         <td class="fw-bold">: <?= !empty($b['tanggal_bayar']) ? date('d M Y H:i', strtotime($b['tanggal_bayar'])) : '-' ?></td>
                                     </tr>
                                     <tr>
-                                        <td class="text-muted">Status Setor</td>
+                                        <td class="text-muted">Status Setor PBPJWA</td>
                                         <td>:
-                                            <?php if ($b['status_pembayaran'] === 'Paid'): ?>
+                                            <?php if ($b['status_pembayaran'] === 'Paid' && $b['pbpjwa_subtotal'] > 0): ?>
                                                 <?php if (!empty($b['sudah_setor'])): ?>
-                                                    <span class="badge bg-success"><i class="fas fa-check"></i> Sudah Setor</span>
+                                                    <span class="badge bg-success"><i class="fas fa-check"></i> Sudah Setor Jalur</span>
                                                     <?php if (!empty($b['tanggal_setor'])): ?>
                                                         <small class="text-muted">(<?= date('d M Y H:i', strtotime($b['tanggal_setor'])) ?>)</small>
                                                     <?php endif; ?>
                                                 <?php else: ?>
-                                                    <span class="badge bg-secondary">Belum Setor</span>
+                                                    <span class="badge bg-warning text-dark">Belum Setor Jalur</span>
                                                 <?php endif; ?>
                                             <?php else: ?>
                                                 <span class="text-muted">-</span>
                                             <?php endif; ?>
                                         </td>
                                     </tr>
+                                    <?php if ($canValidate): ?>
+                                    <tr>
+                                        <td class="text-muted">Status Setor Kesehatan</td>
+                                        <td>:
+                                            <?php if ($b['status_pembayaran'] === 'Paid' && $b['dokter_subtotal'] > 0): ?>
+                                                <?php if (!empty($b['sudah_setor_dokter'])): ?>
+                                                    <span class="badge bg-info text-dark"><i class="fas fa-check"></i> Sudah Setor Dokter</span>
+                                                    <?php if (!empty($b['tanggal_setor_dokter'])): ?>
+                                                        <small class="text-muted">(<?= date('d M Y H:i', strtotime($b['tanggal_setor_dokter'])) ?>)</small>
+                                                    <?php endif; ?>
+                                                <?php else: ?>
+                                                    <span class="badge bg-secondary">Belum Setor Dokter</span>
+                                                <?php endif; ?>
+                                            <?php else: ?>
+                                                <span class="text-muted">-</span>
+                                            <?php endif; ?>
+                                        </td>
+                                    </tr>
+                                    <?php endif; ?>
                                     <tr>
                                         <td class="text-muted">Bukti Pembayaran</td>
                                         <td>:
@@ -1192,7 +1627,7 @@ if ($canValidate) {
                 <!-- Rincian Tagihan / Split per Item -->
                 <div class="card border shadow-none mb-3">
                     <div class="card-header bg-white fw-bold text-success py-2 small">
-                        <i class="fas fa-receipt me-1"></i> Rincian Pembayaran per Item
+                        <i class="fas fa-receipt me-1"></i> <?= $isAdminJalur ? 'Rincian Dana PBPJWA Jalur' : 'Rincian Pembayaran per Item' ?>
                     </div>
                     <div class="card-body p-0">
                         <div class="table-responsive">
@@ -1206,6 +1641,7 @@ if ($canValidate) {
                                     </tr>
                                 </thead>
                                 <tbody>
+                                    <?php if (!$isAdminJalur): ?>
                                     <tr>
                                         <td class="ps-3 fw-bold text-dark">
                                             <i class="fas fa-ticket-alt text-primary me-1"></i> Tiket Masuk (WNI/WNA)
@@ -1214,21 +1650,39 @@ if ($canValidate) {
                                         <td class="text-center"><?= count($pesertaList) ?> Org &times; <?= $durasiBooking ?> Hari</td>
                                         <td class="text-end pe-3 fw-bold">Rp <?= number_format($b['tiket_masuk'], 0, ',', '.') ?></td>
                                     </tr>
-                                    <?php foreach($addonList as $ad): ?>
+                                    <?php endif; ?>
+                                    <?php
+                                    $shownModalItems = 0;
+                                    foreach($addonList as $ad):
+                                        $adCat = getItemSetorCategory($ad['nama_tiket']);
+                                        if ($isAdminJalur && $adCat !== 'pbpjwa') continue;
+                                        $shownModalItems++;
+                                    ?>
                                     <tr>
                                         <td class="ps-3 fw-bold text-secondary">
-                                            <i class="fas fa-tag text-success me-1"></i> <?= htmlspecialchars($ad['nama_tiket']) ?>
+                                            <i class="fas <?= $adCat === 'pbpjwa' ? 'fa-route text-success' : ($adCat === 'dokter' ? 'fa-user-md text-info' : 'fa-tag text-secondary') ?> me-1"></i>
+                                            <?= htmlspecialchars($ad['nama_tiket']) ?>
+                                            <?php if (!$isAdminJalur && $adCat === 'pbpjwa'): ?>
+                                                <span class="badge bg-success-subtle text-success ms-1" style="font-size: 0.68rem;">Setor Jalur</span>
+                                            <?php elseif (!$isAdminJalur && $adCat === 'dokter'): ?>
+                                                <span class="badge bg-info-subtle text-info ms-1" style="font-size: 0.68rem;">Setor Dokter</span>
+                                            <?php endif; ?>
                                         </td>
                                         <td class="text-end">Rp <?= number_format((float)$ad['harga_satuan'], 0, ',', '.') ?></td>
                                         <td class="text-center"><?= (int)$ad['qty'] ?></td>
                                         <td class="text-end pe-3 fw-bold text-dark">Rp <?= number_format((float)$ad['subtotal'], 0, ',', '.') ?></td>
                                     </tr>
                                     <?php endforeach; ?>
+                                    <?php if ($isAdminJalur && $shownModalItems === 0): ?>
+                                    <tr>
+                                        <td colspan="4" class="text-center text-muted py-2">Tidak ada item PBPJWA pada transaksi ini.</td>
+                                    </tr>
+                                    <?php endif; ?>
                                 </tbody>
                                 <tfoot class="table-light">
                                     <tr>
-                                        <td colspan="3" class="text-end fw-bold">TOTAL TAGIHAN PEMBAYARAN</td>
-                                        <td class="text-end pe-3 fw-bold text-success fs-6">Rp <?= number_format((float)$b['total_pembayaran'], 0, ',', '.') ?></td>
+                                        <td colspan="3" class="text-end fw-bold"><?= $isAdminJalur ? 'TOTAL DANA PBPJWA' : 'TOTAL TAGIHAN PEMBAYARAN' ?></td>
+                                        <td class="text-end pe-3 fw-bold text-success fs-6">Rp <?= number_format((float)($isAdminJalur ? $b['pbpjwa_subtotal'] : $b['total_pembayaran']), 0, ',', '.') ?></td>
                                     </tr>
                                 </tfoot>
                             </table>
@@ -1364,8 +1818,125 @@ if ($canValidate) {
     </div>
 </div>
 
+<!-- Modal Pop-up Proses Setor Massal Per Jalur (Auto-Select Belum Setor) -->
+<div class="modal fade" id="modalSetorPerJalur" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-xl">
+        <form method="POST" action="bookings.php" id="formModalSetorPerJalur" class="modal-content border-0 shadow-lg">
+            <input type="hidden" name="bulk_setor" value="1">
+            <input type="hidden" name="setor_type" id="modalSetorTypeInput" value="pbpjwa">
+            <input type="hidden" name="setor_jalur_id" id="modalSetorJalurIdInput" value="">
+            <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
+
+            <div class="modal-header bg-success text-white" id="modalSetorHeader">
+                <div>
+                    <h5 class="modal-title fw-bold mb-0"><i class="fas fa-hand-holding-usd me-2"></i> Proses Setor Massal Per Jalur</h5>
+                    <small class="opacity-75">Otomatis memilih seluruh transaksi lunas (Paid) yang belum disetor pada jalur terpilih.</small>
+                </div>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+
+            <div class="modal-body bg-light">
+                <!-- Pilihan Jenis Setoran & Jalur -->
+                <div class="card border-0 shadow-sm mb-3">
+                    <div class="card-body py-3">
+                        <div class="row g-3 align-items-end">
+                            <div class="col-lg-4">
+                                <label class="form-label small fw-bold text-dark mb-1">1. Jenis Setoran:</label>
+                                <div class="btn-group w-100" role="group">
+                                    <input type="radio" class="btn-check" name="modal_setor_type_radio" id="radioSetorPbpjwa" value="pbpjwa" checked autocomplete="off">
+                                    <label class="btn btn-sm btn-outline-success fw-bold" for="radioSetorPbpjwa">
+                                        <i class="fas fa-route me-1"></i> PBPJWA (Jalur)
+                                    </label>
+                                    <input type="radio" class="btn-check" name="modal_setor_type_radio" id="radioSetorDokter" value="dokter" autocomplete="off">
+                                    <label class="btn btn-sm btn-outline-info fw-bold" for="radioSetorDokter">
+                                        <i class="fas fa-user-md me-1"></i> Kesehatan (Dokter)
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div class="col-lg-4">
+                                <label class="form-label small fw-bold text-dark mb-1">2. Pilih Jalur Pendakian:</label>
+                                <select id="modalSetorJalurSelect" class="form-select form-select-sm border-success fw-bold">
+                                    <option value="">Memuat daftar jalur...</option>
+                                </select>
+                            </div>
+
+                            <div class="col-lg-4">
+                                <label class="form-label small fw-bold text-muted mb-1">3. Filter Tgl Bayar (Opsional):</label>
+                                <div class="input-group input-group-sm">
+                                    <input type="date" id="modalSetorPayFrom" class="form-control" title="Tgl Bayar Dari">
+                                    <input type="date" id="modalSetorPayTo" class="form-control" title="Tgl Bayar Sampai">
+                                    <button type="button" class="btn btn-outline-secondary" id="btnResetModalDate" title="Tampilkan Semua Tanggal">
+                                        <i class="fas fa-times"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Daftar Transaksi Belum Setor -->
+                <div class="card border-0 shadow-sm">
+                    <div class="card-header bg-white py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+                        <span class="small fw-bold text-dark" id="modalSetorListTitle">
+                            <i class="fas fa-list-check text-success me-1"></i> Daftar Transaksi Belum Disetor
+                        </span>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="badge bg-warning text-dark" id="modalSetorTotalAvailBadge">0 Transaksi Belum Setor</span>
+                            <button type="button" class="btn btn-xs btn-outline-primary py-0 px-2" style="font-size: 0.75rem;" onclick="toggleAllModalSetor(true)">Pilih Semua</button>
+                            <button type="button" class="btn btn-xs btn-outline-secondary py-0 px-2" style="font-size: 0.75rem;" onclick="toggleAllModalSetor(false)">Batal Semua</button>
+                        </div>
+                    </div>
+                    <div class="table-responsive" style="max-height: 340px; overflow-y: auto;">
+                        <table class="table table-sm table-hover table-striped align-middle mb-0 small">
+                            <thead class="table-dark sticky-top">
+                                <tr>
+                                    <th class="text-center" style="width: 42px;">
+                                        <input type="checkbox" class="form-check-input" id="modalSetorCheckAll" checked title="Pilih / Batal Semua">
+                                    </th>
+                                    <th>Kode Booking</th>
+                                    <th>Ketua Rombongan</th>
+                                    <th class="text-center">Tgl Bayar</th>
+                                    <th class="text-center">Tgl Naik</th>
+                                    <th>Item Setoran</th>
+                                    <th class="text-end pe-3">Nominal Setor (Rp)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="modalSetorTableBody">
+                                <tr>
+                                    <td colspan="7" class="text-center py-4 text-muted">Memuat data transaksi belum setor...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Ringkasan Total Transfer -->
+                <div class="alert alert-success border-0 shadow-sm d-flex flex-wrap justify-content-between align-items-center mt-3 mb-0 py-2 px-3" id="modalSetorSummaryBox">
+                    <div>
+                        <div class="small text-muted">Tujuan Transfer: <strong class="text-dark" id="modalSetorTargetText">-</strong></div>
+                        <div class="small">Transaksi Terpilih: <strong id="modalSetorSelectedCount">0</strong> transaksi siap ditandai sudah setor</div>
+                    </div>
+                    <div class="text-end">
+                        <small class="text-muted d-block">Total Nominal yang Disetor:</small>
+                        <strong class="fs-4 text-success" id="modalSetorSelectedTotal">Rp 0</strong>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal-footer bg-white d-flex justify-content-between">
+                <button type="button" class="btn btn-secondary rounded-pill px-4" data-bs-dismiss="modal">Tutup</button>
+                <button type="button" class="btn btn-success fw-bold rounded-pill px-4" id="btnSubmitModalSetor" onclick="submitModalSetor()" disabled>
+                    <i class="fas fa-check-double me-1"></i> Tandai Sudah Setor Sekarang
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <form id="formSetorTerpilih" method="POST" action="bookings.php" style="display:none;">
     <input type="hidden" name="bulk_setor" value="1">
+    <input type="hidden" name="setor_type" id="bulkSetorType" value="pbpjwa">
     <input type="hidden" name="return_query" value="<?= htmlspecialchars($currentQueryString) ?>">
     <div id="hiddenInputsSetor"></div>
 </form>
@@ -1417,21 +1988,22 @@ if ($canValidate) {
     }
 
     function updateSummarySetor() {
-        var totalSetor = 0, countSetor = 0;
-        var totalBelum = 0, countBelum = 0;
+        var pbpjwaSetor = 0, pbpjwaSetorCnt = 0, pbpjwaBelum = 0, pbpjwaBelumCnt = 0;
+        var dokterSetor = 0, dokterSetorCnt = 0, dokterBelum = 0, dokterBelumCnt = 0;
         var itemTotals = {};
 
         document.querySelectorAll('.setor-checkbox').forEach(function(cb) {
+            var type = cb.dataset.type || 'pbpjwa';
             var amt = parseFloat(cb.dataset.amount) || 0;
             var breakdown = {};
             try { breakdown = JSON.parse(cb.dataset.breakdown || '{}'); } catch (e) {}
 
-            if (cb.checked) {
-                totalSetor += amt;
-                countSetor++;
+            if (type === 'dokter') {
+                if (cb.checked) { dokterSetor += amt; dokterSetorCnt++; }
+                else { dokterBelum += amt; dokterBelumCnt++; }
             } else {
-                totalBelum += amt;
-                countBelum++;
+                if (cb.checked) { pbpjwaSetor += amt; pbpjwaSetorCnt++; }
+                else { pbpjwaBelum += amt; pbpjwaBelumCnt++; }
             }
 
             Object.keys(breakdown).forEach(function(k) {
@@ -1442,21 +2014,27 @@ if ($canValidate) {
             });
         });
 
-        var elSetorTotal = document.getElementById('sumSetorTotal');
-        var elSetorCount = document.getElementById('sumSetorCount');
-        var elBelumTotal = document.getElementById('sumBelumSetorTotal');
-        var elBelumCount = document.getElementById('sumBelumSetorCount');
-        if (elSetorTotal) elSetorTotal.textContent = formatRupiah(totalSetor);
-        if (elSetorCount) elSetorCount.textContent = countSetor + ' Transaksi';
-        if (elBelumTotal) elBelumTotal.textContent = formatRupiah(totalBelum);
-        if (elBelumCount) elBelumCount.textContent = countBelum + ' Transaksi';
+        var setText = function(id, val) {
+            var el = document.getElementById(id);
+            if (el) el.textContent = val;
+        };
 
-        var elSplitSetor = document.getElementById('splitGrandSetor');
-        var elSplitBelum = document.getElementById('splitGrandBelum');
-        if (elSplitSetor) elSplitSetor.textContent = formatRupiah(totalSetor);
-        if (elSplitBelum) elSplitBelum.textContent = formatRupiah(totalBelum);
+        setText('sumPbpjwaSetor', formatRupiah(pbpjwaSetor));
+        setText('sumPbpjwaSetorCount', pbpjwaSetorCnt);
+        setText('sumPbpjwaBelum', formatRupiah(pbpjwaBelum));
+        setText('sumPbpjwaBelumCount', pbpjwaBelumCnt);
+
+        setText('sumDokterSetor', formatRupiah(dokterSetor));
+        setText('sumDokterSetorCount', dokterSetorCnt);
+        setText('sumDokterBelum', formatRupiah(dokterBelum));
+        setText('sumDokterBelumCount', dokterBelumCnt);
+
+        setText('splitGrandSetor', formatRupiah(pbpjwaSetor + dokterSetor));
+        setText('splitGrandBelum', formatRupiah(pbpjwaBelum + dokterBelum));
 
         document.querySelectorAll('tr[data-split-key]').forEach(function(row) {
+            var cat = row.getAttribute('data-split-cat');
+            if (cat !== 'pbpjwa' && cat !== 'dokter') return;
             var key = row.getAttribute('data-split-key');
             var st = itemTotals[key] ? itemTotals[key].setor : 0;
             var bl = itemTotals[key] ? itemTotals[key].belum : 0;
@@ -1471,12 +2049,14 @@ if ($canValidate) {
         cb.addEventListener('change', function() {
             var checkbox = this;
             var id = checkbox.dataset.id;
+            var type = checkbox.dataset.type || 'pbpjwa';
             var checked = checkbox.checked ? '1' : '0';
             checkbox.disabled = true;
 
             var formData = new FormData();
             formData.append('toggle_setor', '1');
             formData.append('booking_id', id);
+            formData.append('setor_type', type);
             formData.append('sudah_setor', checked);
 
             fetch('bookings.php', {
@@ -1487,15 +2067,15 @@ if ($canValidate) {
             .then(function(data) {
                 checkbox.disabled = false;
                 if (data.status === 'success') {
-                    var label = document.getElementById('setorLabel' + id);
-                    var timeEl = document.getElementById('setorTime' + id);
+                    var label = document.getElementById('setorLabel_' + type + '_' + id);
+                    var timeEl = document.getElementById('setorTime_' + type + '_' + id);
                     if (data.sudah_setor == 1) {
-                        label.className = 'badge mt-1 bg-success';
-                        label.textContent = 'Sudah Setor';
+                        label.className = 'badge mt-1 ' + (type === 'dokter' ? 'bg-info text-dark' : 'bg-success');
+                        label.textContent = 'Sudah';
                         timeEl.textContent = data.tanggal_setor || '';
                     } else {
                         label.className = 'badge mt-1 bg-secondary';
-                        label.textContent = 'Belum Setor';
+                        label.textContent = 'Belum';
                         timeEl.textContent = '';
                     }
                     updateSummarySetor();
@@ -1512,15 +2092,18 @@ if ($canValidate) {
         });
     });
 
-    function setorTerpilih() {
+    function setorTerpilih(type) {
+        type = (type === 'dokter') ? 'dokter' : 'pbpjwa';
         var checkboxes = document.querySelectorAll('.check-item:checked');
         if (checkboxes.length === 0) {
             Swal.fire('Perhatian', 'Pilih minimal satu data pembayaran (Paid) terlebih dahulu.', 'warning');
             return;
         }
-        if (!confirm('Tandai ' + checkboxes.length + ' transaksi terpilih sebagai Sudah Setor?')) {
+        var labelTarget = type === 'dokter' ? 'Cek Kesehatan (ke Dokter)' : 'PBPJWA (ke Admin Jalur)';
+        if (!confirm('Tandai ' + checkboxes.length + ' transaksi terpilih sebagai Sudah Setor ' + labelTarget + '?')) {
             return;
         }
+        document.getElementById('bulkSetorType').value = type;
         var hiddenDiv = document.getElementById('hiddenInputsSetor');
         hiddenDiv.innerHTML = '';
         checkboxes.forEach(function(cb) {
@@ -1532,6 +2115,241 @@ if ($canValidate) {
         });
         document.getElementById('formSetorTerpilih').submit();
     }
+
+    // --- POP-UP PROSES SETOR MASSAL PER JALUR (AUTO-SELECT BELUM SETOR) ---
+    var modalSetorInstance = null;
+    var currentModalSetorType = 'pbpjwa';
+    var currentModalJalurId = <?= (int)$filter_jalur ?>;
+    var currentModalJalurMap = {};
+
+    function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, function(m) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m];
+        });
+    }
+
+    function openSetorModal(type, jalurIdOverride) {
+        currentModalSetorType = (type === 'dokter') ? 'dokter' : 'pbpjwa';
+        if (typeof jalurIdOverride !== 'undefined' && jalurIdOverride !== null) {
+            currentModalJalurId = parseInt(jalurIdOverride, 10) || 0;
+        }
+        document.getElementById('radioSetorPbpjwa').checked = (currentModalSetorType === 'pbpjwa');
+        document.getElementById('radioSetorDokter').checked = (currentModalSetorType === 'dokter');
+        updateModalSetorTheme();
+
+        var modalEl = document.getElementById('modalSetorPerJalur');
+        if (!modalSetorInstance) {
+            modalSetorInstance = new bootstrap.Modal(modalEl);
+        }
+        modalSetorInstance.show();
+        loadBelumSetorData();
+    }
+
+    function updateModalSetorTheme() {
+        var header = document.getElementById('modalSetorHeader');
+        var sumBox = document.getElementById('modalSetorSummaryBox');
+        var totalEl = document.getElementById('modalSetorSelectedTotal');
+        var btnSubmit = document.getElementById('btnSubmitModalSetor');
+        var selJalur = document.getElementById('modalSetorJalurSelect');
+        document.getElementById('modalSetorTypeInput').value = currentModalSetorType;
+
+        if (currentModalSetorType === 'dokter') {
+            header.className = 'modal-header bg-info text-white';
+            sumBox.className = 'alert alert-info border-0 shadow-sm d-flex flex-wrap justify-content-between align-items-center mt-3 mb-0 py-2 px-3';
+            totalEl.className = 'fs-4 text-primary';
+            btnSubmit.className = 'btn btn-info text-white fw-bold rounded-pill px-4';
+            selJalur.className = 'form-select form-select-sm border-info fw-bold';
+        } else {
+            header.className = 'modal-header bg-success text-white';
+            sumBox.className = 'alert alert-success border-0 shadow-sm d-flex flex-wrap justify-content-between align-items-center mt-3 mb-0 py-2 px-3';
+            totalEl.className = 'fs-4 text-success';
+            btnSubmit.className = 'btn btn-success fw-bold rounded-pill px-4';
+            selJalur.className = 'form-select form-select-sm border-success fw-bold';
+        }
+    }
+
+    function loadBelumSetorData() {
+        var tbody = document.getElementById('modalSetorTableBody');
+        var btnSubmit = document.getElementById('btnSubmitModalSetor');
+        btnSubmit.disabled = true;
+        tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin me-1"></i> Memuat transaksi belum setor...</td></tr>';
+
+        var payFrom = document.getElementById('modalSetorPayFrom').value || '';
+        var payTo = document.getElementById('modalSetorPayTo').value || '';
+        var url = 'bookings.php?ajax_belum_setor=1'
+            + '&setor_type=' + encodeURIComponent(currentModalSetorType)
+            + '&jalur_id=' + encodeURIComponent(currentModalJalurId || 0)
+            + '&pay_start_date=' + encodeURIComponent(payFrom)
+            + '&pay_end_date=' + encodeURIComponent(payTo);
+
+        fetch(url)
+            .then(function(res) { return res.json(); })
+            .then(function(data) {
+                if (data.status !== 'success') {
+                    tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-danger">' + escapeHtml(data.message || 'Gagal memuat data.') + '</td></tr>';
+                    updateModalSetorSummary();
+                    return;
+                }
+
+                // Isi dropdown jalur dengan info jumlah & nominal belum setor
+                var sel = document.getElementById('modalSetorJalurSelect');
+                sel.innerHTML = '';
+                currentModalJalurMap = {};
+                currentModalJalurId = parseInt(data.selected_jalur_id, 10) || 0;
+                document.getElementById('modalSetorJalurIdInput').value = currentModalJalurId;
+
+                (data.jalur_summary || []).forEach(function(j) {
+                    currentModalJalurMap[j.id] = j.nama_jalur;
+                    var opt = document.createElement('option');
+                    opt.value = j.id;
+                    if (j.jumlah_transaksi > 0) {
+                        opt.textContent = j.nama_jalur + ' — ' + j.jumlah_transaksi + ' Trx Belum Setor (' + formatRupiah(j.total_nominal) + ')';
+                    } else {
+                        opt.textContent = j.nama_jalur + ' — Sudah Setor Semua (Rp 0)';
+                    }
+                    if (j.id === currentModalJalurId) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+
+                var items = data.items || [];
+                document.getElementById('modalSetorTotalAvailBadge').textContent = items.length + ' Transaksi Belum Setor';
+                var namaJalurAktif = currentModalJalurMap[currentModalJalurId] || '-';
+                var labelJenis = currentModalSetorType === 'dokter' ? 'Cek Kesehatan (Dokter)' : 'PBPJWA (Admin Jalur)';
+                document.getElementById('modalSetorListTitle').innerHTML =
+                    '<i class="fas fa-list-check text-success me-1"></i> Belum Setor ' + escapeHtml(labelJenis) + ' — <strong>' + escapeHtml(namaJalurAktif) + '</strong>';
+
+                if (items.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-success fw-bold"><i class="fas fa-check-circle me-1"></i> Semua transaksi pada jalur ' + escapeHtml(namaJalurAktif) + ' sudah disetor!</td></tr>';
+                    document.getElementById('modalSetorCheckAll').checked = false;
+                } else {
+                    var html = '';
+                    items.forEach(function(it) {
+                        html += '<tr>'
+                            + '<td class="text-center">'
+                            + '<input type="checkbox" class="form-check-input modal-setor-cb" name="booking_ids[]" value="' + it.id + '" data-nominal="' + it.nominal + '" checked onchange="updateModalSetorSummary()">'
+                            + '</td>'
+                            + '<td><strong class="text-primary">' + escapeHtml(it.kode_booking) + '</strong></td>'
+                            + '<td><strong>' + escapeHtml(it.nama_ketua) + '</strong><br><small class="text-muted">' + it.jumlah_peserta + ' Orang</small></td>'
+                            + '<td class="text-center">' + escapeHtml(it.tanggal_bayar) + '</td>'
+                            + '<td class="text-center">' + escapeHtml(it.tanggal_masuk) + '</td>'
+                            + '<td><small>' + escapeHtml(it.rincian_item) + '</small></td>'
+                            + '<td class="text-end pe-3 fw-bold text-dark">' + formatRupiah(it.nominal) + '</td>'
+                            + '</tr>';
+                    });
+                    tbody.innerHTML = html;
+                    document.getElementById('modalSetorCheckAll').checked = true;
+                }
+                updateModalSetorSummary();
+            })
+            .catch(function() {
+                tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-danger">Koneksi gagal saat mengambil data belum setor.</td></tr>';
+                updateModalSetorSummary();
+            });
+    }
+
+    function toggleAllModalSetor(checkedState) {
+        var cbs = document.querySelectorAll('.modal-setor-cb');
+        cbs.forEach(function(cb) { cb.checked = checkedState; });
+        document.getElementById('modalSetorCheckAll').checked = (checkedState && cbs.length > 0);
+        updateModalSetorSummary();
+    }
+
+    function updateModalSetorSummary() {
+        var allCbs = document.querySelectorAll('.modal-setor-cb');
+        var checkedCbs = document.querySelectorAll('.modal-setor-cb:checked');
+        var totalNominal = 0;
+        checkedCbs.forEach(function(cb) {
+            totalNominal += parseFloat(cb.dataset.nominal) || 0;
+        });
+
+        var namaJalurAktif = currentModalJalurMap[currentModalJalurId] || '-';
+        var targetLabel = currentModalSetorType === 'dokter'
+            ? 'Dokter — Jalur ' + namaJalurAktif + ' (Cek Kesehatan)'
+            : 'Admin Jalur ' + namaJalurAktif + ' (PBPJWA)';
+
+        document.getElementById('modalSetorTargetText').textContent = targetLabel;
+        document.getElementById('modalSetorSelectedCount').textContent = checkedCbs.length;
+        document.getElementById('modalSetorSelectedTotal').textContent = formatRupiah(totalNominal);
+
+        var checkAllEl = document.getElementById('modalSetorCheckAll');
+        if (checkAllEl) {
+            checkAllEl.checked = (allCbs.length > 0 && checkedCbs.length === allCbs.length);
+        }
+
+        var btnSubmit = document.getElementById('btnSubmitModalSetor');
+        btnSubmit.disabled = (checkedCbs.length === 0);
+        btnSubmit.innerHTML = '<i class="fas fa-check-double me-1"></i> Tandai Sudah Setor (' + checkedCbs.length + ' Trx)';
+    }
+
+    function submitModalSetor() {
+        var checkedCbs = document.querySelectorAll('.modal-setor-cb:checked');
+        if (checkedCbs.length === 0) {
+            Swal.fire('Perhatian', 'Tidak ada transaksi yang dipilih untuk disetor.', 'warning');
+            return;
+        }
+        var totalNominal = 0;
+        checkedCbs.forEach(function(cb) { totalNominal += parseFloat(cb.dataset.nominal) || 0; });
+        var namaJalurAktif = currentModalJalurMap[currentModalJalurId] || '-';
+        var labelTujuan = currentModalSetorType === 'dokter'
+            ? 'Dokter — Jalur ' + namaJalurAktif + ' (Cek Kesehatan)'
+            : 'Admin Jalur ' + namaJalurAktif + ' (PBPJWA)';
+
+        Swal.fire({
+            icon: 'question',
+            title: 'Konfirmasi Setoran',
+            html: '<div class="text-start small">'
+                + '<div class="mb-1"><strong>Tujuan:</strong> ' + escapeHtml(labelTujuan) + '</div>'
+                + '<div class="mb-1"><strong>Jumlah Transaksi:</strong> ' + checkedCbs.length + ' transaksi</div>'
+                + '<div class="mb-2"><strong>Total Nominal:</strong> <span class="text-success fw-bold fs-6">' + formatRupiah(totalNominal) + '</span></div>'
+                + '<div class="text-muted">Pastikan dana sudah ditransfer sesuai nominal di atas.</div>'
+                + '</div>',
+            showCancelButton: true,
+            confirmButtonColor: currentModalSetorType === 'dokter' ? '#0dcaf0' : '#198754',
+            confirmButtonText: 'Ya, Tandai Sudah Setor!',
+            cancelButtonText: 'Batal'
+        }).then(function(result) {
+            if (result.isConfirmed) {
+                document.getElementById('btnSubmitModalSetor').disabled = true;
+                document.getElementById('formModalSetorPerJalur').submit();
+            }
+        });
+    }
+
+    document.getElementById('radioSetorPbpjwa')?.addEventListener('change', function() {
+        if (this.checked) {
+            currentModalSetorType = 'pbpjwa';
+            updateModalSetorTheme();
+            loadBelumSetorData();
+        }
+    });
+    document.getElementById('radioSetorDokter')?.addEventListener('change', function() {
+        if (this.checked) {
+            currentModalSetorType = 'dokter';
+            updateModalSetorTheme();
+            loadBelumSetorData();
+        }
+    });
+    document.getElementById('modalSetorJalurSelect')?.addEventListener('change', function() {
+        currentModalJalurId = parseInt(this.value, 10) || 0;
+        document.getElementById('modalSetorJalurIdInput').value = currentModalJalurId;
+        loadBelumSetorData();
+    });
+    document.getElementById('modalSetorPayFrom')?.addEventListener('change', loadBelumSetorData);
+    document.getElementById('modalSetorPayTo')?.addEventListener('change', loadBelumSetorData);
+    document.getElementById('btnResetModalDate')?.addEventListener('click', function() {
+        document.getElementById('modalSetorPayFrom').value = '';
+        document.getElementById('modalSetorPayTo').value = '';
+        loadBelumSetorData();
+    });
+    document.getElementById('modalSetorCheckAll')?.addEventListener('change', function() {
+        toggleAllModalSetor(this.checked);
+    });
+
+    <?php if (isset($_GET['open_setor']) && in_array($_GET['open_setor'], ['pbpjwa', 'dokter'], true)): ?>
+    document.addEventListener('DOMContentLoaded', function() {
+        openSetorModal(<?= json_encode($_GET['open_setor']) ?>, <?= (int)$filter_jalur ?>);
+    });
+    <?php endif; ?>
     <?php endif; ?>
 </script>
 </body>

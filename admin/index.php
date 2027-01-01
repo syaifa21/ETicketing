@@ -85,6 +85,148 @@ if (!empty($whereClauseWhere)) {
 
 $jalurAktif = $conn->query("SELECT COUNT(*) FROM jalur_wisata WHERE status = 1")->fetchColumn();
 
+// --- STATISTIK SETORAN SPLIT (PBPJWA -> ADMIN JALUR, CEK KESEHATAN -> DOKTER) ---
+$whereClauseB = "";
+if (!empty($activeJalurIds)) {
+    $inB = implode(',', array_fill(0, count($activeJalurIds), '?'));
+    $whereClauseB = "AND b.jalur_id IN ($inB)";
+} elseif ($isAdminJalur) {
+    $whereClauseB = "AND 1=0";
+}
+
+// Ambil rincian seluruh add-on beserta status setor PBPJWA (sudah_setor) & Dokter (sudah_setor_dokter)
+$sqlSetorAddon = "
+    SELECT
+        ba.nama_tiket,
+        COALESCE(SUM(ba.qty), 0) AS total_qty,
+        COALESCE(SUM(ba.subtotal), 0) AS total_all,
+        COALESCE(SUM(CASE WHEN b.sudah_setor = 1 THEN ba.subtotal ELSE 0 END), 0) AS setor_pbpjwa,
+        COALESCE(SUM(CASE WHEN b.sudah_setor = 0 OR b.sudah_setor IS NULL THEN ba.subtotal ELSE 0 END), 0) AS belum_pbpjwa,
+        COALESCE(SUM(CASE WHEN b.sudah_setor_dokter = 1 THEN ba.subtotal ELSE 0 END), 0) AS setor_dokter,
+        COALESCE(SUM(CASE WHEN b.sudah_setor_dokter = 0 OR b.sudah_setor_dokter IS NULL THEN ba.subtotal ELSE 0 END), 0) AS belum_dokter
+    FROM booking_addons ba
+    JOIN bookings b ON ba.booking_id = b.id
+    WHERE b.status_pembayaran = 'Paid' $whereClauseB
+    GROUP BY ba.nama_tiket
+";
+$stmtSetorAddon = $conn->prepare($sqlSetorAddon);
+$stmtSetorAddon->execute($params);
+$addonSetorRows = $stmtSetorAddon->fetchAll(PDO::FETCH_ASSOC);
+
+usort($addonSetorRows, function($a, $b) {
+    $rank = function($s) {
+        if (stripos($s, 'PNBP') !== false) return 0;
+        if (stripos($s, 'PBPJWA') !== false) return 1;
+        if (stripos($s, 'Kesehatan') !== false || stripos($s, 'Dokter') !== false) return 2;
+        if (stripos($s, 'Asuransi') !== false) return 3;
+        return 4;
+    };
+    $ra = $rank($a['nama_tiket']);
+    $rb = $rank($b['nama_tiket']);
+    return $ra === $rb ? strcasecmp($a['nama_tiket'], $b['nama_tiket']) : $ra - $rb;
+});
+
+// Akumulasi PBPJWA (untuk Admin Jalur) & Cek Kesehatan (untuk Dokter)
+$pbpjwaTotal = 0.0;
+$pbpjwaSetor = 0.0;
+$pbpjwaBelum = 0.0;
+$dokterTotal = 0.0;
+$dokterSetor = 0.0;
+$dokterBelum = 0.0;
+$sumAddonAll = 0.0;
+
+foreach ($addonSetorRows as $ar) {
+    $cat = getItemSetorCategory($ar['nama_tiket']);
+    $sumAddonAll += (float)$ar['total_all'];
+    if ($cat === 'pbpjwa') {
+        $pbpjwaTotal += (float)$ar['total_all'];
+        $pbpjwaSetor += (float)$ar['setor_pbpjwa'];
+        $pbpjwaBelum += (float)$ar['belum_pbpjwa'];
+    } elseif ($cat === 'dokter') {
+        $dokterTotal += (float)$ar['total_all'];
+        $dokterSetor += (float)$ar['setor_dokter'];
+        $dokterBelum += (float)$ar['belum_dokter'];
+    }
+}
+
+// Jumlah transaksi & tanggal setor terakhir khusus booking yang memiliki PBPJWA
+$sqlCountPbpjwa = "
+    SELECT
+        COUNT(DISTINCT CASE WHEN b.sudah_setor = 1 THEN b.id END) AS cnt_setor,
+        COUNT(DISTINCT CASE WHEN b.sudah_setor = 0 OR b.sudah_setor IS NULL THEN b.id END) AS cnt_belum,
+        MAX(CASE WHEN b.sudah_setor = 1 THEN b.tanggal_setor ELSE NULL END) AS last_setor
+    FROM bookings b
+    JOIN booking_addons ba ON ba.booking_id = b.id
+    WHERE b.status_pembayaran = 'Paid'
+      AND LOWER(ba.nama_tiket) LIKE '%pbpjwa%'
+      $whereClauseB
+";
+$stmtCountPbpjwa = $conn->prepare($sqlCountPbpjwa);
+$stmtCountPbpjwa->execute($params);
+$pbpjwaMeta = $stmtCountPbpjwa->fetch(PDO::FETCH_ASSOC) ?: [];
+$countPbpjwaSetor = (int)($pbpjwaMeta['cnt_setor'] ?? 0);
+$countPbpjwaBelum = (int)($pbpjwaMeta['cnt_belum'] ?? 0);
+$lastSetorPbpjwa = $pbpjwaMeta['last_setor'] ?? null;
+
+// Jumlah transaksi & tanggal setor terakhir khusus booking yang memiliki Cek Kesehatan (Dokter)
+$sqlCountDokter = "
+    SELECT
+        COUNT(DISTINCT CASE WHEN b.sudah_setor_dokter = 1 THEN b.id END) AS cnt_setor,
+        COUNT(DISTINCT CASE WHEN b.sudah_setor_dokter = 0 OR b.sudah_setor_dokter IS NULL THEN b.id END) AS cnt_belum,
+        MAX(CASE WHEN b.sudah_setor_dokter = 1 THEN b.tanggal_setor_dokter ELSE NULL END) AS last_setor
+    FROM bookings b
+    JOIN booking_addons ba ON ba.booking_id = b.id
+    WHERE b.status_pembayaran = 'Paid'
+      AND (LOWER(ba.nama_tiket) LIKE '%kesehatan%' OR LOWER(ba.nama_tiket) LIKE '%dokter%' OR LOWER(ba.nama_tiket) LIKE '%medis%' OR LOWER(ba.nama_tiket) LIKE '%sehat%')
+      $whereClauseB
+";
+$stmtCountDokter = $conn->prepare($sqlCountDokter);
+$stmtCountDokter->execute($params);
+$dokterMeta = $stmtCountDokter->fetch(PDO::FETCH_ASSOC) ?: [];
+$countDokterSetor = (int)($dokterMeta['cnt_setor'] ?? 0);
+$countDokterBelum = (int)($dokterMeta['cnt_belum'] ?? 0);
+$lastSetorDokter = $dokterMeta['last_setor'] ?? null;
+
+// Tabel rincian split untuk Super Admin & Bendahara
+$dashboardSplitRows = [
+    [
+        'nama' => 'Tiket Masuk (WNI/WNA)',
+        'kategori' => 'lainnya',
+        'tujuan' => 'Kas / BTNGC',
+        'total_all' => (float)$totalPendapatan - $sumAddonAll,
+        'total_setor' => null,
+        'total_belum' => null,
+    ]
+];
+foreach ($addonSetorRows as $ar) {
+    $cat = getItemSetorCategory($ar['nama_tiket']);
+    $tujuan = 'Kas / Lainnya';
+    $tSetor = null;
+    $tBelum = null;
+    if ($cat === 'pbpjwa') {
+        $tujuan = 'Setor ke Admin Jalur';
+        $tSetor = (float)$ar['setor_pbpjwa'];
+        $tBelum = (float)$ar['belum_pbpjwa'];
+    } elseif ($cat === 'dokter') {
+        $tujuan = 'Setor ke Dokter';
+        $tSetor = (float)$ar['setor_dokter'];
+        $tBelum = (float)$ar['belum_dokter'];
+    } elseif (stripos($ar['nama_tiket'], 'PNBP') !== false) {
+        $tujuan = 'Kas Negara (PNBP)';
+    } elseif (stripos($ar['nama_tiket'], 'Asuransi') !== false) {
+        $tujuan = 'Pihak Asuransi';
+    }
+    $dashboardSplitRows[] = [
+        'nama' => $ar['nama_tiket'],
+        'kategori' => $cat,
+        'tujuan' => $tujuan,
+        'total_all' => (float)$ar['total_all'],
+        'total_setor' => $tSetor,
+        'total_belum' => $tBelum,
+    ];
+}
+// --------------------------------------------------------------------
+
 // --- DATA UNTUK GRAFIK CHART.JS (PENGUNJUNG BULANAN TAHUN INI) ---
 $currentYear = date('Y');
 $chartDataQuery = "SELECT MONTH(tanggal_masuk) as bulan, SUM(1) as total 
@@ -166,8 +308,8 @@ $monthlyDataJson = json_encode(array_values($monthlyData));
                 <div class="card-body position-relative z-1">
                     <div class="row no-gutters align-items-center">
                         <div class="col mr-2">
-                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75">Total Pendapatan</div>
-                            <div class="h4 mb-0 font-weight-bold">Rp <?= number_format($totalPendapatan, 0, ',', '.') ?></div>
+                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75"><?= $isAdminJalur ? 'Total Dana PBPJWA' : 'Total Pendapatan' ?></div>
+                            <div class="h4 mb-0 font-weight-bold">Rp <?= number_format($isAdminJalur ? $pbpjwaTotal : $totalPendapatan, 0, ',', '.') ?></div>
                         </div>
                         <div class="col-auto"><i class="fas fa-wallet fa-3x opacity-25"></i></div>
                     </div>
@@ -211,6 +353,163 @@ $monthlyDataJson = json_encode(array_values($monthlyData));
             </div>
         </div>
     </div>
+
+    <?php if ($isAdminJalur): ?>
+    <!-- Khusus Admin Jalur: Hanya Data Setoran PBPJWA dari Bendahara -->
+    <h4 class="mb-3 fw-bold text-secondary mt-2">
+        <i class="fas fa-hand-holding-usd text-success me-2"></i> Status Setoran Dana PBPJWA dari Bendahara
+    </h4>
+    <div class="row">
+        <div class="col-md-6 mb-4">
+            <div class="card border-0 h-100 py-3 text-white overflow-hidden" style="background: linear-gradient(135deg, #059669 0%, #047857 100%); position: relative;">
+                <div class="card-body position-relative z-1">
+                    <div class="row no-gutters align-items-center">
+                        <div class="col mr-2">
+                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75">PBPJWA Sudah Disetor Bendahara</div>
+                            <div class="h3 mb-1 font-weight-bold">Rp <?= number_format($pbpjwaSetor, 0, ',', '.') ?></div>
+                            <div class="small opacity-75">
+                                <i class="fas fa-check-circle me-1"></i> <?= number_format($countPbpjwaSetor, 0, ',', '.') ?> Transaksi
+                                <?php if (!empty($lastSetorPbpjwa)): ?>
+                                    &bull; Terakhir setor: <?= date('d M Y H:i', strtotime($lastSetorPbpjwa)) ?>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                        <div class="col-auto"><i class="fas fa-check-double fa-3x opacity-25"></i></div>
+                    </div>
+                </div>
+                <div style="position: absolute; right: -20px; bottom: -20px; font-size: 110px; opacity: 0.08; z-index: 0;"><i class="fas fa-hand-holding-usd"></i></div>
+            </div>
+        </div>
+
+        <div class="col-md-6 mb-4">
+            <div class="card border-0 h-100 py-3 text-white overflow-hidden" style="background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%); position: relative;">
+                <div class="card-body position-relative z-1">
+                    <div class="row no-gutters align-items-center">
+                        <div class="col mr-2">
+                            <div class="text-xs font-weight-bold text-uppercase mb-1 opacity-75">PBPJWA Belum Disetor Bendahara</div>
+                            <div class="h3 mb-1 font-weight-bold">Rp <?= number_format($pbpjwaBelum, 0, ',', '.') ?></div>
+                            <div class="small opacity-75">
+                                <i class="fas fa-clock me-1"></i> <?= number_format($countPbpjwaBelum, 0, ',', '.') ?> Transaksi menunggu transfer dari Bendahara
+                            </div>
+                        </div>
+                        <div class="col-auto"><i class="fas fa-hourglass-end fa-3x opacity-25"></i></div>
+                    </div>
+                </div>
+                <div style="position: absolute; right: -20px; bottom: -20px; font-size: 110px; opacity: 0.08; z-index: 0;"><i class="fas fa-clock"></i></div>
+            </div>
+        </div>
+    </div>
+    <?php else: ?>
+    <!-- Super Admin & Bendahara: Status Setoran PBPJWA (ke Jalur) & Cek Kesehatan (ke Dokter) -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 mt-2 gap-2">
+        <h4 class="mb-0 fw-bold text-secondary">
+            <i class="fas fa-hand-holding-usd text-success me-2"></i> Status Setoran Bendahara (PBPJWA &amp; Dokter)
+        </h4>
+        <div class="d-flex gap-2">
+            <a href="bookings.php?open_setor=pbpjwa<?= !empty($filter_jalur) ? '&jalur_id=' . urlencode($filter_jalur) : '' ?>" class="btn btn-sm btn-success fw-bold px-3 rounded-pill shadow-sm">
+                <i class="fas fa-route me-1"></i> Setor PBPJWA Per Jalur
+            </a>
+            <a href="bookings.php?open_setor=dokter<?= !empty($filter_jalur) ? '&jalur_id=' . urlencode($filter_jalur) : '' ?>" class="btn btn-sm btn-info text-white fw-bold px-3 rounded-pill shadow-sm">
+                <i class="fas fa-user-md me-1"></i> Setor Dokter Per Jalur
+            </a>
+        </div>
+    </div>
+    <div class="row g-3 mb-4">
+        <div class="col-md-6 col-xl-3">
+            <div class="card border-0 h-100 py-2 text-white overflow-hidden" style="background: linear-gradient(135deg, #059669 0%, #047857 100%);">
+                <div class="card-body">
+                    <div class="small fw-bold text-uppercase opacity-75 mb-1">PBPJWA Sudah Setor (Jalur)</div>
+                    <div class="h4 fw-bold mb-1">Rp <?= number_format($pbpjwaSetor, 0, ',', '.') ?></div>
+                    <div class="small opacity-75"><i class="fas fa-check-circle me-1"></i> <?= $countPbpjwaSetor ?> Transaksi</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6 col-xl-3">
+            <div class="card border-0 h-100 py-2 text-white overflow-hidden" style="background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);">
+                <div class="card-body">
+                    <div class="small fw-bold text-uppercase opacity-75 mb-1">PBPJWA Belum Setor (Jalur)</div>
+                    <div class="h4 fw-bold mb-1">Rp <?= number_format($pbpjwaBelum, 0, ',', '.') ?></div>
+                    <div class="small opacity-75"><i class="fas fa-clock me-1"></i> <?= $countPbpjwaBelum ?> Transaksi</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6 col-xl-3">
+            <div class="card border-0 h-100 py-2 text-white overflow-hidden" style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);">
+                <div class="card-body">
+                    <div class="small fw-bold text-uppercase opacity-75 mb-1">Kesehatan Sudah Setor (Dokter)</div>
+                    <div class="h4 fw-bold mb-1">Rp <?= number_format($dokterSetor, 0, ',', '.') ?></div>
+                    <div class="small opacity-75"><i class="fas fa-user-md me-1"></i> <?= $countDokterSetor ?> Transaksi</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6 col-xl-3">
+            <div class="card border-0 h-100 py-2 text-white overflow-hidden" style="background: linear-gradient(135deg, #d97706 0%, #b45309 100%);">
+                <div class="card-body">
+                    <div class="small fw-bold text-uppercase opacity-75 mb-1">Kesehatan Belum Setor (Dokter)</div>
+                    <div class="h4 fw-bold mb-1">Rp <?= number_format($dokterBelum, 0, ',', '.') ?></div>
+                    <div class="small opacity-75"><i class="fas fa-stethoscope me-1"></i> <?= $countDokterBelum ?> Transaksi</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Rincian Split Uang Masuk per Item (Khusus Super Admin & Bendahara) -->
+    <div class="card border-0 shadow-sm rounded-4 mb-4">
+        <div class="card-header bg-white border-bottom py-2 px-3 d-flex justify-content-between align-items-center">
+            <span class="fw-bold text-dark small">
+                <i class="fas fa-sitemap text-success me-1"></i> Rincian Split Uang Masuk per Item (Paid)
+            </span>
+            <button class="btn btn-sm btn-link text-decoration-none p-0 small fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#collapseDashSetor" aria-expanded="true">
+                <i class="fas fa-chevron-down"></i> Sembunyikan / Tampilkan
+            </button>
+        </div>
+        <div class="collapse show" id="collapseDashSetor">
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm table-bordered table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th class="ps-3">Item / Pos Pembayaran</th>
+                                <th style="width: 190px;">Tujuan Split</th>
+                                <th class="text-end" style="width: 170px;">Total Lunas (Rp)</th>
+                                <th class="text-end text-success" style="width: 170px;">Sudah Disetor (Rp)</th>
+                                <th class="text-end text-danger pe-3" style="width: 170px;">Belum Disetor (Rp)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($dashboardSplitRows as $sr): ?>
+                                <?php if ($sr['nama'] !== 'Tiket Masuk (WNI/WNA)' && $sr['total_all'] <= 0) continue; ?>
+                                <tr>
+                                    <td class="ps-3 fw-bold text-dark"><?= htmlspecialchars($sr['nama']) ?></td>
+                                    <td>
+                                        <?php if ($sr['kategori'] === 'pbpjwa'): ?>
+                                            <span class="badge bg-success bg-opacity-10 text-success border border-success"><?= htmlspecialchars($sr['tujuan']) ?></span>
+                                        <?php elseif ($sr['kategori'] === 'dokter'): ?>
+                                            <span class="badge bg-info bg-opacity-10 text-primary border border-info"><?= htmlspecialchars($sr['tujuan']) ?></span>
+                                        <?php else: ?>
+                                            <span class="badge bg-light text-secondary border"><?= htmlspecialchars($sr['tujuan']) ?></span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td class="text-end fw-bold">Rp <?= number_format($sr['total_all'], 0, ',', '.') ?></td>
+                                    <td class="text-end fw-bold text-success"><?= $sr['total_setor'] !== null ? 'Rp ' . number_format($sr['total_setor'], 0, ',', '.') : '<span class="text-muted fw-normal">-</span>' ?></td>
+                                    <td class="text-end fw-bold text-danger pe-3"><?= $sr['total_belum'] !== null ? 'Rp ' . number_format($sr['total_belum'], 0, ',', '.') : '<span class="text-muted fw-normal">-</span>' ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                        <tfoot class="table-light fw-bold">
+                            <tr>
+                                <td class="ps-3" colspan="2">TOTAL KESELURUHAN (PAID)</td>
+                                <td class="text-end text-primary">Rp <?= number_format($totalPendapatan, 0, ',', '.') ?></td>
+                                <td class="text-end text-success">Rp <?= number_format($pbpjwaSetor + $dokterSetor, 0, ',', '.') ?></td>
+                                <td class="text-end text-danger pe-3">Rp <?= number_format($pbpjwaBelum + $dokterBelum, 0, ',', '.') ?></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
 
     <!-- Tambahan Monitoring Kunjungan -->
     <h4 class="mb-3 fw-bold text-secondary mt-4"><i class="fas fa-users-cog me-2"></i> Monitoring Kunjungan Hari Ini</h4>

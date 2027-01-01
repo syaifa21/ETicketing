@@ -21,17 +21,23 @@ try {
     $conn->exec("ALTER TABLE jalur_wisata ADD COLUMN durasi_hari INT NOT NULL DEFAULT 2 AFTER min_pengunjung");
 } catch (PDOException $e) {
 }
+try {
+    $conn->exec("ALTER TABLE jalur_wisata ADD COLUMN min_hari_booking INT NOT NULL DEFAULT 1 AFTER durasi_hari");
+} catch (PDOException $e) {
+}
 
 // Proses Tambah / Edit Jalur
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['add_jalur'])) {
         $durasi_hari = max(1, (int)($_POST['durasi_hari'] ?? 2));
-        $stmt = $conn->prepare("INSERT INTO jalur_wisata (nama_jalur, kuota_harian, min_pengunjung, durasi_hari, status, harga_wni, harga_wni_weekend, harga_wna, harga_wna_weekend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $min_hari_booking = max(0, (int)($_POST['min_hari_booking'] ?? 1));
+        $stmt = $conn->prepare("INSERT INTO jalur_wisata (nama_jalur, kuota_harian, min_pengunjung, durasi_hari, min_hari_booking, status, harga_wni, harga_wni_weekend, harga_wna, harga_wna_weekend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         $stmt->execute([
             $_POST['nama_jalur'],
             $_POST['kuota_harian'],
             $_POST['min_pengunjung'],
             $durasi_hari,
+            $min_hari_booking,
             $_POST['status'],
             $_POST['harga_wni'],
             $_POST['harga_wni_weekend'],
@@ -45,12 +51,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (isset($_POST['edit_jalur'])) {
         $durasi_hari = max(1, (int)($_POST['durasi_hari'] ?? 2));
-        $stmt = $conn->prepare("UPDATE jalur_wisata SET nama_jalur=?, kuota_harian=?, min_pengunjung=?, durasi_hari=?, status=?, harga_wni=?, harga_wni_weekend=?, harga_wna=?, harga_wna_weekend=? WHERE id=?");
+        $min_hari_booking = max(0, (int)($_POST['min_hari_booking'] ?? 1));
+        $stmt = $conn->prepare("UPDATE jalur_wisata SET nama_jalur=?, kuota_harian=?, min_pengunjung=?, durasi_hari=?, min_hari_booking=?, status=?, harga_wni=?, harga_wni_weekend=?, harga_wna=?, harga_wna_weekend=? WHERE id=?");
         $stmt->execute([
             $_POST['nama_jalur'],
             $_POST['kuota_harian'],
             $_POST['min_pengunjung'],
             $durasi_hari,
+            $min_hari_booking,
             $_POST['status'],
             $_POST['harga_wni'],
             $_POST['harga_wni_weekend'],
@@ -199,6 +207,7 @@ $jalurList = $conn->query("SELECT * FROM jalur_wisata ORDER BY created_at DESC")
                                 <th>Kuota / Hari</th>
                                 <th>Min. Pengunjung</th>
                                 <th>Durasi Booking</th>
+                                <th>Batas Booking</th>
                                 <th>Tiket Masuk WNI</th>
                                 <th>Tiket Masuk WNA</th>
                                 <th>Status</th>
@@ -217,6 +226,14 @@ $jalurList = $conn->query("SELECT * FROM jalur_wisata ORDER BY created_at DESC")
                                     <td><?= $j['kuota_harian'] ?> Org</td>
                                     <td><span class="badge bg-secondary"><?= $j['min_pengunjung'] ?? 4 ?> Org</span></td>
                                     <td><span class="badge bg-info text-dark"><i class="fas fa-lock me-1"></i><?= max(1, (int)($j['durasi_hari'] ?? 2)) ?> Hari</span></td>
+                                    <td>
+                                        <?php $minHariJalur = max(0, (int)($j['min_hari_booking'] ?? 1)); ?>
+                                        <?php if ($minHariJalur === 0): ?>
+                                            <span class="badge bg-success"><i class="fas fa-calendar-check me-1"></i>H-0 (Hari H)</span>
+                                        <?php else: ?>
+                                            <span class="badge bg-warning text-dark"><i class="fas fa-calendar-minus me-1"></i>Maks. H-<?= $minHariJalur ?></span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td>Rp <?= number_format($j['harga_wni'], 0, ',', '.') ?></td>
                                     <td>Rp <?= number_format($j['harga_wna'], 0, ',', '.') ?></td>
                                     <td>
@@ -258,7 +275,7 @@ $jalurList = $conn->query("SELECT * FROM jalur_wisata ORDER BY created_at DESC")
 
                             <?php if (empty($jalurList)): ?>
                                 <tr>
-                                    <td colspan="9" class="text-center py-4 text-muted">Belum ada jalur pendakian.</td>
+                                    <td colspan="10" class="text-center py-4 text-muted">Belum ada jalur pendakian.</td>
                                 </tr>
                             <?php endif; ?>
                         </tbody>
@@ -286,20 +303,29 @@ $jalurList = $conn->query("SELECT * FROM jalur_wisata ORDER BY created_at DESC")
                                 value="<?= htmlspecialchars($j['nama_jalur']) ?>" required>
                         </div>
                         <div class="row">
-                            <div class="col-4 mb-3">
+                            <div class="col-6 mb-3">
                                 <label class="form-label small fw-bold">Kuota Harian Maks</label>
                                 <input type="number" name="kuota_harian" class="form-control"
                                     value="<?= $j['kuota_harian'] ?>" required>
                             </div>
-                            <div class="col-4 mb-3">
-                                <label class="form-label small fw-bold">Minimal Rombongan</label>
-                                <input type="number" name="min_pengunjung" class="form-control border-primary"
+                            <div class="col-6 mb-3">
+                                <label class="form-label small fw-bold text-primary">Minimal Rombongan</label>
+                                <input type="number" name="min_pengunjung" min="1" class="form-control border-primary"
                                     value="<?= $j['min_pengunjung'] ?? 4 ?>" required>
                             </div>
-                            <div class="col-4 mb-3">
+                            <div class="col-6 mb-3">
                                 <label class="form-label small fw-bold text-success">Durasi (Hari)</label>
                                 <input type="number" name="durasi_hari" min="1" class="form-control border-success"
                                     value="<?= max(1, (int)($j['durasi_hari'] ?? 2)) ?>" required>
+                            </div>
+                            <div class="col-6 mb-3">
+                                <label class="form-label small fw-bold text-warning-emphasis">Batas Booking (H-)</label>
+                                <div class="input-group">
+                                    <span class="input-group-text bg-warning-subtle fw-bold">H-</span>
+                                    <input type="number" name="min_hari_booking" min="0" max="90" class="form-control border-warning"
+                                        value="<?= max(0, (int)($j['min_hari_booking'] ?? 1)) ?>" required>
+                                </div>
+                                <small class="text-muted" style="font-size: 0.72rem;">Isi 1 = H-1, 2 = H-2, 0 = bisa Hari H.</small>
                             </div>
                         </div>
                         <div class="row">
@@ -412,18 +438,26 @@ $jalurList = $conn->query("SELECT * FROM jalur_wisata ORDER BY created_at DESC")
                         <input type="text" name="nama_jalur" class="form-control" required>
                     </div>
                     <div class="row">
-                        <div class="col-4 mb-3">
+                        <div class="col-6 mb-3">
                             <label class="form-label small fw-bold">Kuota Harian Maksimal</label>
                             <input type="number" name="kuota_harian" class="form-control" required>
                         </div>
-                        <div class="col-4 mb-3">
+                        <div class="col-6 mb-3">
                             <label class="form-label small fw-bold text-primary">Syarat Minimal Pendaftar</label>
-                            <input type="number" name="min_pengunjung" class="form-control border-primary" value="4"
+                            <input type="number" name="min_pengunjung" min="1" class="form-control border-primary" value="4"
                                 required>
                         </div>
-                        <div class="col-4 mb-3">
+                        <div class="col-6 mb-3">
                             <label class="form-label small fw-bold text-success">Durasi (Hari)</label>
                             <input type="number" name="durasi_hari" min="1" class="form-control border-success" value="2" required>
+                        </div>
+                        <div class="col-6 mb-3">
+                            <label class="form-label small fw-bold text-warning-emphasis">Batas Booking (H-)</label>
+                            <div class="input-group">
+                                <span class="input-group-text bg-warning-subtle fw-bold">H-</span>
+                                <input type="number" name="min_hari_booking" min="0" max="90" class="form-control border-warning" value="1" required>
+                            </div>
+                            <small class="text-muted" style="font-size: 0.72rem;">Isi 1 = H-1, 2 = H-2, 0 = bisa Hari H.</small>
                         </div>
                     </div>
                     <div class="row">

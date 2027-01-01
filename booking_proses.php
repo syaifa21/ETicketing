@@ -8,7 +8,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 // Fungsi pembantu AJAX Response
-function responseJson($status, $message, $data = null) {
+function responseJson($status, $message, $data = null)
+{
     header('Content-Type: application/json');
     echo json_encode(['status' => $status, 'message' => $message, 'data' => $data]);
     exit;
@@ -67,9 +68,8 @@ if ($dKeluar < $dMasuk) {
 }
 
 $today = new DateTime('today');
-$interval = $today->diff($dMasuk);
-if ($interval->invert == 1 || $interval->days < 2) {
-    responseJson('error', 'Pendaftaran minimal dilakukan 2 hari sebelum tanggal naik (H-2).');
+if ($dMasuk < $today) {
+    responseJson('error', 'Tanggal naik tidak boleh sebelum hari ini.');
 }
 
 $max_date = (clone $today)->modify('+3 months');
@@ -86,7 +86,8 @@ if ($jumlah_peserta < 1 || $jumlah_peserta > 30) {
 // Auto Migration untuk kolom no_whatsapp
 try {
     $conn->exec("ALTER TABLE peserta ADD COLUMN no_whatsapp VARCHAR(20) DEFAULT NULL AFTER is_ketua");
-} catch(PDOException $e) {}
+} catch (PDOException $e) {
+}
 
 try {
     // 1. Memulai Transaksi Database (Crucial for Pessimistic Locking)
@@ -118,20 +119,20 @@ try {
 
     if (!empty($semua_nik)) {
         $inQuery = implode(',', array_fill(0, count($semua_nik), '?'));
-        
+
         // A. Cek Blacklist
         $stmtBlacklist = $conn->prepare("SELECT nik, alasan FROM blacklist_nik WHERE nik IN ($inQuery)");
         $stmtBlacklist->execute($semua_nik);
         $blacklisted = $stmtBlacklist->fetchAll();
-        
+
         if (count($blacklisted) > 0) {
             $err_msg = "Pendaftaran ditolak! NIK berikut masuk dalam daftar Blacklist:\n";
-            foreach($blacklisted as $b) {
+            foreach ($blacklisted as $b) {
                 $err_msg .= "- " . $b['nik'] . " (Alasan: " . $b['alasan'] . ")\n";
             }
             throw new Exception($err_msg);
         }
-        
+
         // B. Cek Double Booking (NIK yang sama mendaftar di tanggal yang bentrok)
         $stmtDouble = $conn->prepare("
             SELECT p.no_identitas, p.nama_lengkap, b.kode_booking 
@@ -146,12 +147,12 @@ try {
         $paramsDouble = array_merge($semua_nik, [$tanggal_masuk, $tanggal_keluar]);
         $stmtDouble->execute($paramsDouble);
         $double_bookings = $stmtDouble->fetchAll();
-        
+
         if (count($double_bookings) > 0) {
             $err_msg = "Pendaftaran ditolak! Ditemukan peserta yang sudah terdaftar aktif pada rentang tanggal tersebut:\n";
             $seen = [];
-            foreach($double_bookings as $db) {
-                if(!in_array($db['no_identitas'], $seen)) {
+            foreach ($double_bookings as $db) {
+                if (!in_array($db['no_identitas'], $seen)) {
                     $err_msg .= "- " . $db['nama_lengkap'] . " (KTP: " . $db['no_identitas'] . ") di tiket " . $db['kode_booking'] . "\n";
                     $seen[] = $db['no_identitas'];
                 }
@@ -160,8 +161,8 @@ try {
         }
     }
 
-    // 4. Validasi Kuota dan Minimal Pengunjung (Gunakan Pessimistic Locking FOR UPDATE)
-    $stmtJalur = $conn->prepare("SELECT kuota_harian, harga_wni, harga_wni_weekend, harga_wna, harga_wna_weekend, min_pengunjung, durasi_hari, status FROM jalur_wisata WHERE id = ? FOR UPDATE");
+    // 4. Validasi Kuota, Batas H-Booking, Durasi, dan Minimal Pengunjung (Gunakan Pessimistic Locking FOR UPDATE)
+    $stmtJalur = $conn->prepare("SELECT kuota_harian, harga_wni, harga_wni_weekend, harga_wna, harga_wna_weekend, min_pengunjung, durasi_hari, min_hari_booking, status FROM jalur_wisata WHERE id = ? FOR UPDATE");
     $stmtJalur->execute([$jalur_id]);
     $jalur = $stmtJalur->fetch();
 
@@ -169,8 +170,18 @@ try {
         throw new Exception("Jalur pendakian tidak ditemukan.");
     }
 
+    // Validasi batas H-berapa booking sesuai pengaturan per jalur
+    $min_hari_booking = max(0, (int) ($jalur['min_hari_booking'] ?? 1));
+    $intervalMasuk = $today->diff($dMasuk);
+    if ($intervalMasuk->invert == 1 || $intervalMasuk->days < $min_hari_booking) {
+        if ($min_hari_booking === 0) {
+            throw new Exception("Tanggal naik tidak boleh sebelum hari ini.");
+        }
+        throw new Exception("Pendaftaran untuk jalur ini maksimal dilakukan H-{$min_hari_booking} (minimal {$min_hari_booking} hari sebelum tanggal naik).");
+    }
+
     $min_pengunjung = $jalur['min_pengunjung'] ?? 4;
-    $durasi_jalur = max(1, (int)($jalur['durasi_hari'] ?? 2));
+    $durasi_jalur = max(1, (int) ($jalur['durasi_hari'] ?? 2));
     $durasi = (int) $dMasuk->diff($dKeluar)->days + 1;
     if ($durasi !== $durasi_jalur) {
         throw new Exception("Durasi booking untuk jalur ini terkunci tepat $durasi_jalur hari.");
@@ -286,11 +297,14 @@ try {
 
     // Paksa tiket wajib (PNBP Hiking, Asuransi, dll) walau tidak dikirim oleh klien
     $postedIds = [];
-    foreach ($addonsArr as $a) { if (!empty($a['id'])) $postedIds[] = (int)$a['id']; }
+    foreach ($addonsArr as $a) {
+        if (!empty($a['id']))
+            $postedIds[] = (int) $a['id'];
+    }
     $stmtWajib = $conn->prepare("SELECT id FROM tiket_custom WHERE jalur_id = ? AND is_wajib = 1");
     $stmtWajib->execute([$jalur_id]);
     foreach ($stmtWajib->fetchAll(PDO::FETCH_COLUMN) as $wid) {
-        if (!in_array((int)$wid, $postedIds)) {
+        if (!in_array((int) $wid, $postedIds)) {
             $addonsArr[] = ['id' => $wid, 'checked' => 1, 'qty' => 1];
         }
     }
@@ -298,15 +312,16 @@ try {
     if (!empty($addonsArr)) {
         $stmtAddonInsert = $conn->prepare("INSERT INTO booking_addons (booking_id, nama_tiket, harga_satuan, qty, subtotal) VALUES (?, ?, ?, ?, ?)");
         $stmtTiket = $conn->prepare("SELECT nama_tiket, harga_weekday, harga_weekend, tipe_satuan, is_wajib FROM tiket_custom WHERE id = ? AND jalur_id = ?");
-        
+
         foreach ($addonsArr as $addon) {
             $addon_id = $addon['id'] ?? null;
-            if (!$addon_id) continue;
-            
+            if (!$addon_id)
+                continue;
+
             // Ambil data asli dari DB untuk keamanan harga
             $stmtTiket->execute([$addon_id, $jalur_id]);
             $tiketDb = $stmtTiket->fetch();
-            
+
             if ($tiketDb) {
                 $qty = 0;
                 if ($tiketDb['tipe_satuan'] === 'Per Orang') {
@@ -314,26 +329,27 @@ try {
                         $qty = count($pesertaArr);
                     }
                 } else {
-                    $qty = (int)($addon['qty'] ?? 0);
-                    if ($tiketDb['is_wajib'] && $qty < 1) $qty = 1;
+                    $qty = (int) ($addon['qty'] ?? 0);
+                    if ($tiketDb['is_wajib'] && $qty < 1)
+                        $qty = 1;
                 }
-                
+
                 if ($qty > 0) {
                     // Tiket add-on dihitung sekali beli (tidak dikali jumlah hari)
                     $isWeekendEntry = in_array(date('w', strtotime($tanggal_masuk)), [0, 6]) || in_array($tanggal_masuk, $liburArray);
                     $finalHarga = $isWeekendEntry ? ($tiketDb['harga_weekend'] > 0 ? $tiketDb['harga_weekend'] : $tiketDb['harga_weekday']) : $tiketDb['harga_weekday'];
                     $addonSubtotal = $qty * $finalHarga;
-                    
-                    $hargaSatuanInfo = $finalHarga; 
-                    
+
+                    $hargaSatuanInfo = $finalHarga;
+
                     $stmtAddonInsert->execute([
-                        $booking_id, 
-                        $tiketDb['nama_tiket'], 
-                        $hargaSatuanInfo, 
-                        $qty, 
+                        $booking_id,
+                        $tiketDb['nama_tiket'],
+                        $hargaSatuanInfo,
+                        $qty,
                         $addonSubtotal
                     ]);
-                    
+
                     $total_pembayaran += $addonSubtotal;
                 }
             }
